@@ -267,13 +267,26 @@ Choose a color theme under `Ctrl+P → Main → Theme`. DeepSeek Standard is the
 
 ### Slash commands
 
-Built in: `/help` `/settings` `/new` `/resume <id>` `/model <id>` `/provider <route>` `/rewind` `/branch` `/stats` `/clear` `/cancel` `/quit` (`/exit` also works).
+Built in: `/help` `/settings` `/new` `/resume <id>` `/archive [id]` `/archive-all` `/model <id>` `/provider <route>` `/rewind` `/branch` `/stats` `/clear` `/cancel` `/quit` (`/exit` also works).
 
 Typing `/` opens a bounded suggestion list. Use `↑`/`↓` to select, `Tab` or a click to complete, and `Esc` to dismiss it while keeping the draft. `Enter` completes an unfinished command; an exact command executes immediately.
+
+**Archiving sessions.** `/archive <sessionId>` moves a persisted session into the host's durable archive set — it leaves the sidebar and the regular grouping of Manage sessions, but its log is kept and it can be restored at any time; without an argument the current session is archived. `/archive-all` archives every unarchived session rooted at the current working directory in one call (the TUI counterpart of dsh 0.2.3's workspace menu entry). Both need the `workspaceRegistry` service that dsh 0.2.3+ mounts; an older host answers that the feature is unavailable. The host refuses to archive a session with a running turn, and `/archive-all` reports how many candidates that skipped. Two ways back: in Manage sessions (`Ctrl+P` → Sessions) archived sessions are listed last, tagged `archived`, and `A` on the selection toggles them; `/archive <id>` on an already archived id is a no-op. The `/sessions` listing tags archived rows as well.
 
 **Rewind.** `Esc Esc` (or `/rewind`) lists the prompts of the live session. Restoring the **conversation** forks a new session from the events before the chosen prompt — the parent session is left untouched on disk, exactly as the harness's own `session/fork` does — and the picker lands on the most recent prompt, so `Enter` twice rewinds the last turn. `/rewind <n|last> [conversation|code|both]` runs it without the picker. The fork starts with an **empty inbox**: a cut before a turn also cuts the inbox claim that turn performed, so anything the parent had queued — including the prompt you rewound away from — is not delivered again; it stays in the parent's log, and the result line says `dropped N inherited pending input` when there was any. Restoring **files** is best-effort and fenced: it needs a git worktree (anywhere else the rewind reports `files not restored (not a git worktree)` and changes nothing), it rewrites tracked files from `HEAD` without touching the index, and it removes an untracked file only when the transcript's first recorded write to that path is at or after the rewind point. Everything it overwrites or deletes is copied to `$DSH_HOME/rewind-backups/<sessionId>/<timestamp>/` first, and the result line names that directory. Because the log stores no file contents, a tracked file returns to its last commit, not to its exact state at the rewind point.
 
 Harness commands — `/compact`, `/goal`, `/plan`, … — are forwarded to `ctx.commands` and run without a model turn. They need a live session: on the title screen the TUI answers `/<name>: start a session first` instead of dropping the command silently.
+
+**Session auto-resume (dsh 0.2.3+, optional).** dsh ships an experimental bundle that marks running sessions and continues the ones a Host restart interrupted — automatically or after asking, per configuration. The TUI does not enable it for you: it is your profile's decision, because the policy (`resume` vs `ask`) changes boot behaviour for every session. To opt in, add the row to your profile patch (`$DSH_HOME/profiles/<profile>/cordis.patch.yml`):
+
+```yaml
+- id: session-auto-resume
+  name: '@deepseek-ai/dsh-session-auto-resume'
+  config:
+    policy: ask
+```
+
+A continued session is an ordinary resume: the TUI shows its events through the regular `session/event` stream, and `/resume <id>` opens it like any other.
 
 `/stats` is the TUI's own command: it toggles the [session stats window](#session-stats-and-the-context-meter) and, like the harness commands, needs a live session.
 
