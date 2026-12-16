@@ -7,7 +7,7 @@ import { decodeKey, Screen, makeStyle, Terminal } from "../lib/term.js"
 import { App, THEME, noteFromContext, inputRows, cursorAtVisual, inboxMessageText } from "../lib/ui.js"
 import { InterruptState } from "../lib/interrupt.js"
 import { SessionMetrics, cacheHitPercent, mergeSessionStats } from "../lib/metrics.js"
-import { SETTINGS_MENU, loadModelSettings, loadProviderModels, loadWebSettings, saveWebSetting } from "../lib/web-settings.js"
+import { SETTINGS_MENU, loadModelOverview, loadModelProviderPage, loadModelSettings, loadProviderModels, loadWebSettings, saveWebSetting } from "../lib/web-settings.js"
 import { DSH_PACKAGE, TUI_PACKAGE, parseRegistryView, isPrerelease, coreSegments, latestStable, updateStatus, compareVersions, buildUpdateItems, buildVersionItems, resolveActiveProfile, stderrSummary, dshLockEntries, installResultFrom, restartPlan, restartSpec, restartPlanPath, writeRestartPlan, applierPath, tarballFileName, tarballCachePath, formatBytes, formatDownloadProgress, checkIntegrity, readStagedInstall, writeStagedInstall, clearStagedInstall, installMarkerPath, readInstallMarker, writeInstallMarker } from "../lib/updates.js"
 import { setLocale } from "../lib/i18n.js"
 import { legacyRouteOverrides, recordSelection, recordsSelections } from "../lib/model-route.js"
@@ -435,7 +435,7 @@ const fakeCtx = {
 }
 const shared = await loadWebSettings(fakeCtx)
 ok("WebUI namespaces registered", sections.has("ui-theme") && sections.has("locale") && sections.has("ui-conversation"))
-ok("main settings loaded", shared.items.some((item) => item.label === "Busy Enter"))
+ok("main settings loaded", shared.items.some((item) => item.label === "When busy"))
 ok("model items moved to the Model tab", !shared.items.some((item) => item.label === "Default model" || item.label === "Default provider" || item.field === "reasoningEffort"))
 ok("manage sessions setting", shared.items.some((item) => item.kind === "manage-sessions" && item.label === "Manage sessions"))
 ok("new session setting", shared.items.some((item) => item.kind === "new-session" && item.label === "New session"))
@@ -447,7 +447,7 @@ ok("default agent preset is a list choice", presetItem && presetItem.kind === "a
 await saveWebSetting(fakeCtx, fakeSettings, presetItem, "default")
 eq("default agent preset persisted", sections.get("agent-presets").default, "default")
 ok("provider config hint stays in main", !shared.items.some((item) => item.kind === "provider") && shared.items.some((item) => item.kind === "provider-config-info"))
-ok("update manager entry in main", shared.items.some((item) => item.kind === "open-update" && item.label === "Update manager" && item.value === "Update"))
+ok("update manager entry in main", shared.items.some((item) => item.kind === "open-update" && item.label === "Updates" && item.value === "Update"))
 ok("appearance stays hidden, language row is TUI-owned", !shared.items.some((item) => item.label === "General · Appearance") && shared.items.some((item) => item.ns === "tui-locale" && item.field === "preference" && item.label === "Language"))
 ok("language row lists every locale plus system", (() => {
   const row = shared.items.find((item) => item.ns === "tui-locale")
@@ -461,6 +461,20 @@ ok("language row lists every locale plus system", (() => {
 // ---- Model tab: merged provider + model settings ----
 const modelTab = await loadModelSettings(fakeCtx)
 ok("model tab carries the left menu", modelTab.menu.map((entry) => entry.label).join(",") === "Main,Model,Update,MCP" && modelTab.menuIndex === 1 && modelTab.title === "Model")
+// Multi-level Model tab: the overview is a short hub (default route + one row
+// per provider) and each provider's fields open on their own page.
+const modelOverview = await loadModelOverview(fakeCtx)
+ok("model overview keeps the default route rows", modelOverview.items.some((item) => item.kind === "default-model") && modelOverview.items.some((item) => item.kind === "default-provider") && modelOverview.items.some((item) => item.field === "reasoningEffort"))
+ok("model overview lists configured providers as page rows", modelOverview.items.filter((item) => item.kind === "model-provider").map((item) => item.providerId).join(",") === "first,second")
+ok("model overview drops the flattened provider fields", !modelOverview.items.some((item) => item.kind === "path" || item.kind === "secret" || item.kind === "provider-models" || item.kind === "provider-model" || item.kind === "input-modalities"))
+ok("model overview keeps add-provider", modelOverview.items.some((item) => item.kind === "provider-add"))
+const firstProviderPage = await loadModelProviderPage(fakeCtx, "first")
+ok("provider page starts with a back row", firstProviderPage.items[0]?.kind === "model-page-back")
+ok("provider page carries its own fields", firstProviderPage.items.some((item) => item.kind === "path" && item.label === "Provider URL") && firstProviderPage.items.some((item) => item.kind === "secret") && firstProviderPage.items.some((item) => item.kind === "provider-models" && item.providerId === "first") && firstProviderPage.items.some((item) => item.kind === "provider-model" && item.providerId === "first") && firstProviderPage.items.some((item) => item.kind === "input-modalities"))
+ok("provider page stays scoped to its provider", !firstProviderPage.items.some((item) => item.providerId === "second" || item.label === "Second"))
+ok("provider page title names the provider", firstProviderPage.title === "First")
+const secondProviderPage = await loadModelProviderPage(fakeCtx, "second")
+ok("a provider page is reachable for every provider", secondProviderPage.title === "Second" && secondProviderPage.items.some((item) => item.kind === "provider-model" && item.providerId === "second"))
 ok("default provider choice", modelTab.items.some((item) => item.kind === "default-provider" && item.label === "Default provider" && item.value === "first"))
 ok("default model options come from saved provider models", modelTab.items.some((item) => item.kind === "default-model" && item.label === "Default model" && item.value === "one" && Array.isArray(item.options) && item.options.includes("one") && !item.options.includes("extra-one")))
 const effortItem = modelTab.items.find((item) => item.field === "reasoningEffort")
@@ -864,7 +878,7 @@ ok("session id hidden from header", !headerRows.includes("t1"))
 // user block
 const rendered = screen.cells.map((r) => r.map((c) => c.ch).join("")).join(NL2)
 ok("user panel marks the turn", rendered.includes("┃  ") && !rendered.includes("you ·"))
-eq("single assistant footer per request", (rendered.match(/▣  dsh/g) ?? []).length, 1)
+eq("single assistant footer per request", (rendered.match(/⏱  dsh/g) ?? []).length, 1)
 ok("no left session rail", !rendered.includes("Test session"))
 ok("multiline composer", rendered.includes("first line") && rendered.includes("second line"))
 ok("stats strip renders above the composer", rendered.includes("TTFT avg 400ms"))
@@ -890,10 +904,10 @@ ok("image marker text intact", imageRendered.includes("[Image 1]") && imageRende
 ok("image marker chip uses orange background", imageScreen.cells.some((row) => row.some((c) => c.ch === "[" && c.style?.bg === THEME.imageChipBg)))
 app.openSettings(refreshedShared.items, { title: refreshedShared.title, subtitle: refreshedShared.subtitle, menu: refreshedShared.menu, menuIndex: refreshedShared.menuIndex })
 const settingsRendered = app.render().cells.map((r) => r.map((c) => c.ch).join("")).join(NL2)
-ok("settings overlay", settingsRendered.includes("Settings") && settingsRendered.includes("Shared with DeepSeek Harness WebUI"))
+ok("settings overlay", settingsRendered.includes("Settings") && settingsRendered.includes("Synced with dsh Web"))
 ok("settings left menu rendered", settingsRendered.includes("Main") && settingsRendered.includes("Model") && settingsRendered.includes("MENU"))
 ok("settings menu hit targets", app.hitRegions.some((region) => region.kind === "settings-menu" && region.menuIndex === 0) && app.hitRegions.some((region) => region.kind === "settings-menu" && region.menuIndex === 1))
-ok("main tab keeps general settings", settingsRendered.includes("Busy Enter"))
+ok("main tab keeps general settings", settingsRendered.includes("When busy"))
 ok("main tab drops model settings", !settingsRendered.includes("Default model"))
 // Grouped settings: section headers render as their own rows and the
 // selection / hit regions never rest on them.
@@ -907,7 +921,7 @@ ok("wrap skips headers upward", app.settingsItems[app.settingsSelection]?.kind !
 app.setSettingsSelection(0)
 ok("setSettingsSelection steps off headers", app.settingsItems[app.settingsSelection]?.kind !== "header")
 ok("setting labels are concise without separators", shared.items.every((item) => !String(item.label).includes("\u00b7")))
-ok("renamed setting labels", shared.items.some((item) => item.label === "Busy Enter") && shared.items.some((item) => item.label === "Default preset") && shared.items.some((item) => item.label === "Permission preset") && shared.items.some((item) => item.label === "Provider API config"))
+ok("renamed setting labels", shared.items.some((item) => item.label === "When busy") && shared.items.some((item) => item.label === "Agent preset") && shared.items.some((item) => item.label === "Permissions") && shared.items.some((item) => item.label === "Providers"))
 ok("settings arrow hint removed", !refreshedShared.subtitle && !settingsRendered.includes("changes"))
 // Model tab: the merged provider + model settings with the menu on the left.
 app.openSettings(refreshedModelTab.items, { title: refreshedModelTab.title, subtitle: refreshedModelTab.subtitle, menu: refreshedModelTab.menu, menuIndex: refreshedModelTab.menuIndex })
@@ -1188,7 +1202,7 @@ stripApp.setStats({
   breakdown: { systemTokens: 120, toolsTokens: 21_500, messageTokens: 477_000 },
 })
 const stripRows = stripApp.render().cells.map((r) => r.map((c) => c.ch).join(""))
-const stripRow = stripRows.find((line) => line.includes("▤"))
+const stripRow = stripRows.find((line) => line.includes("⛁"))
 ok("stats strip sits above the composer", Boolean(stripRow))
 ok("stats strip carries counts", stripRow.includes("1 turn") && stripRow.includes("2 steps"))
 ok("stats strip carries durations", stripRow.includes("LLM 2.3s") && stripRow.includes("tools 1.2s"))
@@ -1201,7 +1215,7 @@ ok("status row drops the token cluster the strip owns", !stripRows[stripRows.len
 const narrowStripApp = new App({ cols: 60, rows: 30, started: true })
 narrowStripApp.setSession({ id: "t1", title: "Test" })
 narrowStripApp.setMetrics(metricsSnapshot)
-const narrowStripRow = narrowStripApp.render().cells.map((r) => r.map((c) => c.ch).join("")).find((line) => line.includes("▤"))
+const narrowStripRow = narrowStripApp.render().cells.map((r) => r.map((c) => c.ch).join("")).find((line) => line.includes("⛁"))
 ok("narrow strip keeps whole groups and elides", narrowStripRow.includes("1 turn · 2 steps") && narrowStripRow.includes(" …") && !narrowStripRow.includes("cache"))
 ok("narrow strip never cuts a figure in half", !narrowStripRow.includes("cach"))
 // "Wide" for the strip means just under the status-rail threshold: at rail
@@ -1209,17 +1223,17 @@ ok("narrow strip never cuts a figure in half", !narrowStripRow.includes("cach"))
 const wideStripApp = new App({ cols: 119, rows: 30, started: true })
 wideStripApp.setSession({ id: "t1", title: "Test" })
 wideStripApp.setMetrics(metricsSnapshot)
-const wideStripRow = wideStripApp.render().cells.map((r) => r.map((c) => c.ch).join("")).find((line) => line.includes("▤"))
+const wideStripRow = wideStripApp.render().cells.map((r) => r.map((c) => c.ch).join("")).find((line) => line.includes("⛁"))
 ok("wide strip advertises the command", wideStripRow.includes("/stats") && !wideStripRow.includes(" …"))
 const railWidthApp = new App({ cols: 140, rows: 30, started: true })
 railWidthApp.setSession({ id: "t1", title: "Test" })
 railWidthApp.setMetrics(metricsSnapshot)
-ok("status rail replaces the strip on wide windows", !railWidthApp.render().cells.some((r) => r.map((c) => c.ch).join("").includes("▤")))
+ok("status rail replaces the strip on wide windows", !railWidthApp.render().cells.some((r) => r.map((c) => c.ch).join("").includes("⛁")))
 // A session with nothing to report keeps the row for the transcript.
 const emptyStatsApp = new App(fakeTerm)
 emptyStatsApp.setSession({ id: "t1", title: "Test" })
 const emptyStatsRows = emptyStatsApp.render().cells.map((r) => r.map((c) => c.ch).join(""))
-ok("stats strip hidden with nothing to report", !emptyStatsRows.some((line) => line.includes("▤")))
+ok("stats strip hidden with nothing to report", !emptyStatsRows.some((line) => line.includes("⛁")))
 ok("hidden strip registers no click target", !emptyStatsApp.hitRegions.some((region) => region.kind === "stats"))
 eq("hidden strip returns its row to the transcript", emptyStatsApp._layout().statsH, 0)
 // The window stands on its own without a context meter, and is reachable
@@ -1761,6 +1775,11 @@ eq("bundle rows", patchRows, [
   ["tui-startup", "dsh-oc-tui/startup"],
   ["tui-app", "dsh-oc-tui"],
   ["tool-ask-user", "@deepseek-ai/dsh-tool-ask-user"],
+  ["ui-cua", "@deepseek-ai/dsh-cua"],
+  ["tui-cua-provider-registry", "@deepseek-ai/dsh-computer-use"],
+  ["tui-cua-macos", "@deepseek-ai/dsh-cua-macos"],
+  ["tui-cua-windows", "@deepseek-ai/dsh-cua-windows"],
+  ["mcp-manager", "@deepseek-ai/dsh-mcp-manager"],
 ])
 ok("the bundle names no pre-0.2.0 roster provider", !patchRows.some(([, name]) => name === "@deepseek-ai/dsh-agent-presets"))
 ok("the bundle names no declarative preset row", !patchRows.some(([, name]) => name === "@deepseek-ai/dsh-agent-preset"))

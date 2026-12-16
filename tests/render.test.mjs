@@ -296,7 +296,7 @@ for (const [COLS, ROWS] of [[150, 45], [100, 30], [80, 24], [60, 20], [46, 16]])
   })
   let screen = app.render(); term.paint(screen)
   ok(`${COLS}x${ROWS} stats strip leaves no residue`, gridDiff(emulatePaint(writes, COLS, ROWS), screen, COLS, ROWS).length === 0)
-  const stripRow = screen.cells.findIndex((row) => row.some((c) => c.ch === "▤"))
+  const stripRow = screen.cells.findIndex((row) => row.some((c) => c.ch === "⛁"))
   // Rail widths (>= 140) hand the strip's figures to the rail; narrower keep it.
   if (COLS < 140) ok(`${COLS}x${ROWS} stats strip is one row above the composer`, stripRow > 0)
   else ok(`${COLS}x${ROWS} rail width drops the strip for the rail`, stripRow === -1)
@@ -602,7 +602,7 @@ for (const [COLS, ROWS] of [[80, 24], [60, 20], [120, 40], [40, 24]]) {
       }
       return null
     }
-    return colorAt("read") === t.info && colorAt("$") === t.warning && colorAt("edit") === t.secondary
+    return colorAt("read") === t.info && colorAt("❯") === t.warning && colorAt("edit") === t.secondary
   })())
 }
 
@@ -664,16 +664,20 @@ for (const [COLS, ROWS] of [[80, 24], [60, 20], [120, 40], [40, 24]]) {
   const withText = app.ensureAssistantBlock(Date.now())
   withText.text = "读取完成。"
   withText.streaming = false
-  const rows = app.render().cells.map((r) => r.map((c) => c.ch).join(""))
+  const screen = app.render()
+  const rows = screen.cells.map((r) => r.map((c) => c.ch).join(""))
   const { transcriptTop, transcriptH } = app._layout()
   const transcript = rows.slice(transcriptTop, transcriptTop + transcriptH)
   ok("tool-only assistant message renders nothing", !transcript.join("\n").includes("╭"))
   const answerY = rows.findIndex((r) => r.startsWith("     读取完成。"))
-  const footerY = rows.findIndex((r) => r.includes("▣  dsh · m"))
+  const footerY = rows.findIndex((r) => r.includes("⏱  dsh · m"))
   ok("assistant metadata follows the answer", answerY >= 0 && footerY === answerY + 2)
-  ok("user message uses the accented left border", rows.some((r) => r.startsWith("  ┃  check")))
+  ok("user message is a filled bubble", (() => {
+    const y = rows.findIndex((r) => r.includes("check"))
+    return y >= 0 && screen.cells[y][2]?.style?.bg === (THEME.userMessageBg ?? THEME.backgroundPanel)
+  })())
   ok("assistant answer shares the user's text column", answerY >= 0)
-  ok("only the final answer has a metadata footer", transcript.filter((r) => r.includes("▣")).length === 1)
+  ok("only the final answer has a metadata footer", transcript.filter((r) => r.includes("⏱")).length === 1)
 }
 
 // Code-block styles must survive the transcript renderer and its width clipping.
@@ -718,13 +722,14 @@ for (const cols of [40, 80, 140]) {
   const rows = screen.cells.map((row) => row.slice(0, edge).map((cell) => cell.ch).join(""))
   const prompt = rows.findIndex((row) => row.includes("## **literal** `code`"))
   ok(`user markdown remains literal at ${cols} columns`, prompt >= 0)
-  ok(`user panel has top padding at ${cols} columns`,
-    prompt > 0 && rows[prompt - 1].trim() === "┃")
+  const bubbleBg = THEME.userMessageBg ?? THEME.backgroundPanel
+  ok(`user bubble has a fill pad row above at ${cols} columns`,
+    prompt > 0 && rows[prompt - 1].trim() === ""
+      && screen.cells[prompt - 1].slice(2, edge - 2).every((cell) => cell.style?.bg === bubbleBg))
   const cellRow = screen.cells[prompt] ?? []
-  ok(`user panel keeps a blue border and neutral fill at ${cols} columns`,
-    cellRow[2]?.ch === "┃" && cellRow[2]?.style?.fg === THEME.primary
-      && cellRow.slice(3, edge - 2).every((cell) => cell.style?.bg === THEME.backgroundPanel))
-  ok(`user panel leaves both outside gutters clear at ${cols} columns`,
+  ok(`user bubble is a filled block at ${cols} columns`,
+    cellRow[2]?.ch === " " && cellRow.slice(2, edge - 2).every((cell) => cell.style?.bg === bubbleBg))
+  ok(`user bubble leaves both outside gutters clear at ${cols} columns`,
     [...cellRow.slice(0, 2), ...cellRow.slice(edge - 2, edge)].every((cell) => cell.style?.bg === THEME.background))
 }
 
@@ -782,10 +787,10 @@ for (const cols of [32, 80, 140]) {
   app.setSession({ id: "s", title: "Metadata", model: "model-a" })
   app.addUser("first prompt", { time: 1000 })
   app.setAssistantText("before tools", 1500)
-  ok("a completed response has a duration footer", text().includes("▣  dsh · model-a · 500ms"))
+  ok("a completed response has a duration footer", text().includes("⏱  dsh · model-a · 500ms"))
   app.startTool({ callId: "read", name: "read", args: { file_path: "lib/ui.js" } })
   app.updateTool("read", { status: "ok", result: "read result" })
-  ok("starting a tool removes the cached intermediate footer", !text().includes("▣"))
+  ok("starting a tool removes the cached intermediate footer", !text().includes("⏱"))
   app.startTool({ callId: "glob", name: "glob", args: { pattern: "tests/*" } })
   app.updateTool("glob", { status: "ok", result: "test list" })
   const rows = text().split("\n")
@@ -793,14 +798,14 @@ for (const cols of [32, 80, 140]) {
   const globY = rows.findIndex((row) => row.includes("tests/*"))
   ok("consecutive compact tools occupy consecutive rows", readY >= 0 && globY === readY + 1)
   app.setAssistantText("after tools", 3000)
-  ok("the final response footer includes the whole turn", text().includes("▣  dsh · model-a · 2.0s"))
+  ok("the final response footer includes the whole turn", text().includes("⏱  dsh · model-a · 2.0s"))
   app.setSession({ model: "model-b" })
   app.addUser("second prompt", { time: 4000 })
   app.setAssistantText("second answer", 5000)
   const painted = text()
   ok("changing models preserves each response's model and duration",
-    painted.includes("▣  dsh · model-a · 2.0s") && painted.includes("▣  dsh · model-b · 1.0s"))
-  ok("each completed turn has exactly one footer", painted.split("▣").length === 3)
+    painted.includes("⏱  dsh · model-a · 2.0s") && painted.includes("⏱  dsh · model-b · 1.0s"))
+  ok("each completed turn has exactly one footer", painted.split("⏱").length === 3)
 }
 
 {
@@ -840,7 +845,7 @@ for (const cols of [32, 80, 140]) {
   app.setAssistantText("finished answer", Date.now())
   app.setStatus("idle")
   ok("stream completion replaces activity with the answer and footer",
-    text().includes("finished answer") && text().includes("▣  dsh · model-a") && !text().includes("▍"))
+    text().includes("finished answer") && text().includes("⏱  dsh · model-a") && !text().includes("▍"))
 }
 
 for (const cols of [26, 40, 60, 100, 150]) {
@@ -1104,11 +1109,11 @@ setLocale("en")
   const noteY = rows.findIndex((row) => row.includes("runtime context"))
   ok("a runtime-context note is a collapsible box", noteY >= 0 && rows[noteY].includes("\u25b8") && rows[noteY].includes("click to expand"))
   ok("one blank row between a bubble and the note under it",
-    rows[noteY - 1] === "" && rows[noteY - 2].includes("\u2503"))
-  const secondY = rows.findIndex((row, i) => i > noteY && row.includes("\u2503") && row.includes("hi again"))
-  // `secondY` is the bubble's text row, one line below the panel's own padding.
+    rows[noteY - 1] === "" && rows[noteY - 2] === "" && rows[noteY - 3].includes("1970-01-01 07:30:01"))
+  const secondY = rows.findIndex((row, i) => i > noteY && row.includes("hi again"))
+  // `secondY` is the bubble's text row; its pad row and the gutter sit above.
   ok("one blank row between the note and the next bubble",
-    secondY > 2 && rows[secondY - 1].trim() === "\u2503" && rows[secondY - 2] === "" && rows[secondY - 3] === rows[noteY])
+    secondY > 2 && rows[secondY - 1].trim() === "" && rows[secondY - 2] === "" && rows[secondY - 3] === rows[noteY])
 
   app.setSystemPrompt("You are a helpful assistant.")
   ok("a system prompt is a collapsible box", painted().some((row) => row.includes("system prompt") && row.includes("click to expand")))

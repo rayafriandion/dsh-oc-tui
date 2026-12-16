@@ -16,7 +16,7 @@ Chat with your agent, follow its work, and manage sessions without leaving your 
 
 - **Stay in the flow.** Read streaming replies, reasoning, tool activity, Markdown, images, and Mermaid diagrams in one conversation.
 - **Pick up where you left off.** Create, resume, and rewind durable sessions; inspect context usage and session statistics.
-- **Make it yours.** Choose from five themes and 17 languages, manage models and MCP servers, and adjust thinking intensity in the app.
+- **Make it yours.** Choose from six themes and 17 languages, manage models and MCP servers, and adjust thinking intensity in the app.
 - **Work with the harness.** Approvals, interactive questions, commands, and tool execution remain part of DeepSeek Harness.
 
 ## See it in action

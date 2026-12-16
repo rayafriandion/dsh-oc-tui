@@ -69,7 +69,7 @@ try {
     }
     const ctx = { get(name) { return name === 'settings' ? settings : undefined } }
     const loaded = await loadWebSettings(ctx)
-    const item = loaded.items.find((entry) => entry.label === 'Screenshot folder')
+    const item = loaded.items.find((entry) => entry.label === 'Screenshots')
     assert.ok(item && !item.disabled, `${legacy ? 'registry' : 'forms'} exposes the screenshot folder`)
     assert.equal(item.valueLabel, tv('system'))
     await saveWebSetting(ctx, settings, item, output)
@@ -138,7 +138,7 @@ try {
   await waitFor(() => frames.length > 0)
   stdin.send('\x10')
   await waitFor(() => liveApp?.overlay === 'settings')
-  const row = liveApp.settingsItems.findIndex((item) => item.label === 'Screenshot folder')
+  const row = liveApp.settingsItems.findIndex((item) => item.label === 'Screenshots')
   assert.ok(row >= 0, 'the screenshot folder is available in the real settings dialog')
   for (let i = 0; i <= liveApp.settingsItems.length && liveApp.settingsSelection !== row; i++) {
     stdin.send('\x1b[B')
@@ -178,3 +178,4 @@ try {
 }
 console.log('screenshot tests passed')
 process.exit(0)
+

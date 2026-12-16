@@ -44,3 +44,48 @@
 # row (lib/web-settings.js hides a row whose namespace has no provider). A dsh
 # 0.2.0 profile that wants a roster mounts the registry plus its own preset
 # declarations, exactly as dsh-web-app does.
+
+# ── Official Computer Use (dsh 0.3.0-rc.2+) ────────────────────────────────
+# rc.2+ has the built-in ui-cua config this gate checks; 0.2.x and 0.3.0-rc.1
+# predate it (rc.1 enables the separate official cua-bundle instead). The group
+# is the loader's built-in group module, not dsh-cua/runtime-group, so hosts
+# without that export skip these rows cleanly. Children are disabled on older
+# hosts by the same gate; on rc.2+ they wait for ui-cua's cuaEnabled service.
+- insert:
+    - id: ui-cua
+      name: '@deepseek-ai/dsh-cua'
+      disabled: !!js >-
+        ((() => { try { const anchor = ctx.get('profileContext')?.installAnchor || process.argv[1]; const req = process.getBuiltinModule('node:module').createRequire(anchor); const v = JSON.parse(process.getBuiltinModule('node:fs').readFileSync(req.resolve('@deepseek-ai/dsh-cua/package.json'), 'utf8')).version; const dash = v.indexOf('-'); const core = (dash < 0 ? v : v.slice(0, dash)).split('.').map(Number); const pre = dash < 0 ? '' : v.slice(dash + 1); if (core[0] > 0 || core[1] > 3 || (core[1] === 3 && core[2] > 0)) return false; if (core[1] < 3) return true; if (pre === '') return false; const rc = /^rc\.(\d+)$/.exec(pre); return !(rc && Number(rc[1]) >= 2); } catch { return true; } })()) || (process.platform !== 'darwin' && process.platform !== 'win32')
+    - id: tui-cua-runtime
+      name: cordis:group
+      group: true
+      config:
+        - id: tui-cua-provider-registry
+          name: '@deepseek-ai/dsh-computer-use'
+          inject: [cuaEnabled]
+          disabled: !!js >-
+            ((() => { try { const anchor = ctx.get('profileContext')?.installAnchor || process.argv[1]; const req = process.getBuiltinModule('node:module').createRequire(anchor); const v = JSON.parse(process.getBuiltinModule('node:fs').readFileSync(req.resolve('@deepseek-ai/dsh-cua/package.json'), 'utf8')).version; const dash = v.indexOf('-'); const core = (dash < 0 ? v : v.slice(0, dash)).split('.').map(Number); const pre = dash < 0 ? '' : v.slice(dash + 1); if (core[0] > 0 || core[1] > 3 || (core[1] === 3 && core[2] > 0)) return false; if (core[1] < 3) return true; if (pre === '') return false; const rc = /^rc\.(\d+)$/.exec(pre); return !(rc && Number(rc[1]) >= 2); } catch { return true; } })())
+        - id: tui-cua-macos
+          name: '@deepseek-ai/dsh-cua-macos'
+          inject: [cuaEnabled]
+          disabled: !!js >-
+            ((() => { try { const anchor = ctx.get('profileContext')?.installAnchor || process.argv[1]; const req = process.getBuiltinModule('node:module').createRequire(anchor); const v = JSON.parse(process.getBuiltinModule('node:fs').readFileSync(req.resolve('@deepseek-ai/dsh-cua/package.json'), 'utf8')).version; const dash = v.indexOf('-'); const core = (dash < 0 ? v : v.slice(0, dash)).split('.').map(Number); const pre = dash < 0 ? '' : v.slice(dash + 1); if (core[0] > 0 || core[1] > 3 || (core[1] === 3 && core[2] > 0)) return false; if (core[1] < 3) return true; if (pre === '') return false; const rc = /^rc\.(\d+)$/.exec(pre); return !(rc && Number(rc[1]) >= 2); } catch { return true; } })()) || process.platform !== 'darwin'
+          config:
+            agentPreset: ptc
+        - id: tui-cua-windows
+          name: '@deepseek-ai/dsh-cua-windows'
+          inject: [cuaEnabled]
+          disabled: !!js >-
+            ((() => { try { const anchor = ctx.get('profileContext')?.installAnchor || process.argv[1]; const req = process.getBuiltinModule('node:module').createRequire(anchor); const v = JSON.parse(process.getBuiltinModule('node:fs').readFileSync(req.resolve('@deepseek-ai/dsh-cua/package.json'), 'utf8')).version; const dash = v.indexOf('-'); const core = (dash < 0 ? v : v.slice(0, dash)).split('.').map(Number); const pre = dash < 0 ? '' : v.slice(dash + 1); if (core[0] > 0 || core[1] > 3 || (core[1] === 3 && core[2] > 0)) return false; if (core[1] < 3) return true; if (pre === '') return false; const rc = /^rc\.(\d+)$/.exec(pre); return !(rc && Number(rc[1]) >= 2); } catch { return true; } })()) || process.platform !== 'win32'
+          config:
+            agentPreset: ptc
+
+# ── Official MCP manager ────────────────────────────────────────────────────
+# One shared fleet: the Web profile mounts the same mcp-manager row. Older
+# hosts whose dsh lacks the package skip the row and the TUI reports MCP
+# unavailable instead of keeping its retired mcp.json connector.
+- insert:
+    - id: mcp-manager
+      name: '@deepseek-ai/dsh-mcp-manager'
+      inject: [credentials]
+

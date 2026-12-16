@@ -419,7 +419,7 @@ console.log('all graphics tests passed')
 // ---- transcript image integration (util.js + ui.js) ----
 
 import { contentImages } from '../lib/util.js'
-import { App } from '../lib/ui.js'
+import { App, THEME } from '../lib/ui.js'
 
 eq('contentImages extracts usable refs', contentImages([
   { type: 'text', text: '看这张图' },
@@ -453,9 +453,9 @@ eq('contentImages ignores text and partial refs', contentImages([
   const imageLines = lines.filter((l) => l.image)
   eq('protocol render reserves cellsH rows', imageLines.length, 4)
   eq('first annotation row is the top', imageLines[0].image.top, true)
-  eq('annotation aligns with the panel text', { x: imageLines[0].image.x, w: imageLines[0].image.cellsW, h: imageLines[0].image.cellsH }, { x: 3, w: 10, h: 4 })
+  eq('annotation aligns with the bubble text', { x: imageLines[0].image.x, w: imageLines[0].image.cellsW, h: imageLines[0].image.cellsH }, { x: 1, w: 10, h: 4 })
   const screen = app.render()
-  eq('painted protocol image shares the user text column', screen.images[0]?.x, 5)
+  eq('painted protocol image shares the user text column', screen.images[0]?.x, 3)
 }
 {
   const app = new App({ cols: 80, rows: 24, on() {} })
@@ -724,10 +724,11 @@ test_bubbles: {
   ok('flat rows stay within the frame', screen.cells.every((row) => row.length === 60))
   const rows = screen.cells.map((r) => r.map((c) => c.ch).join(''))
   const userRow = rows.find((r) => r.includes('中文消息'))
-  ok('user turn has the accented left border', userRow !== undefined && userRow.startsWith('  ┃  '))
-  ok('wrapped user text stays inside the panel', rows.slice(0, 20).filter((r) => r.startsWith('  ┃  ')).length >= 4)
-  ok('user timestamp occupies its own panel row', rows.slice(0, 20).some((r) => /^  ┃  \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\s*$/.test(r)))
-  ok('assistant metadata sits in the response footer', rows.some((r) => r.trimStart().startsWith('▣  dsh')))
+  ok('user turn is a filled bubble', userRow !== undefined && userRow.startsWith('   ')
+    && screen.cells[rows.indexOf(userRow)][2].style?.bg === (THEME.userMessageBg ?? THEME.backgroundPanel))
+  ok('wrapped user text stays inside the bubble', rows.slice(0, 20).filter((r) => r.startsWith('   ') && r.trim()).length >= 4)
+  ok('user timestamp occupies its own bubble row', rows.slice(0, 20).some((r) => /^   \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\s*$/.test(r)))
+  ok('assistant metadata sits in the response footer', rows.some((r) => r.trimStart().startsWith('⏱  dsh')))
   ok('assistant answer aligns with the user text', rows.some((r) => r.startsWith('     回答包含')))
   ok('the transcript avoids rounded box frames',
     !rows.slice(0, 20).join('\n').includes('╭') && !rows.slice(0, 20).join('\n').includes('│'))

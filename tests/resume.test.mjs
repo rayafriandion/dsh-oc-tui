@@ -174,10 +174,8 @@ new CommandsStub(ctx)
 new SessionPersistenceStub(ctx)
 new TuiStartupStub(ctx)
 new SettingsStub(ctx)
-// A stdio server whose command does not exist: the mount can only fail, and it
-// fails through the same row a mis-typed command produces in real use. The
-// server list lives in the user-scope `mcp.json`, which is read at session-open
-// time and again when the MCP page opens.
+// The retired TUI-owned `mcp.json`: the boot must ignore it and the MCP page
+// must say it is retired instead of mounting its servers.
 writeFileSync(join(smokeHome, "mcp.json"), JSON.stringify({
   version: 1,
   servers: { ghost: { type: "stdio", command: "dsh-oc-tui-no-such-binary", args: [], env: {}, timeoutMs: 30000, enabled: true } },
@@ -192,7 +190,7 @@ ok("the apply-time --resume path opened a session", ctx.get("agents").resumed.le
 ok("the resumed session's id is the one asked for", ctx.get("agents").resumed[0] === RESUME_ID)
 ok("the title screen was skipped", frames.some((frame) => frame.includes("resumed")),
   "no frame announced the resumed session; last frame:\n" + lastFrame())
-ok("the boot survived an MCP server that cannot connect",
+ok("the boot ignores the retired mcp.json without a broken row",
   ctx.get("agents").roots().length === 1 && lastFrame().includes("resumed"),
   "last frame:\n" + lastFrame())
 ok("the resumed session is what is on screen",
@@ -261,10 +259,13 @@ stdin.send("\t") // update
 await settle(10)
 stdin.send("\t") // mcp
 await settle(20)
-ok("the MCP tab opens after a resume", lastFrame().includes("ghost"),
+ok("the MCP tab opens after a resume", lastFrame().includes("LEGACY MCP CONFIG"),
   "last frame:\n" + lastFrame())
-ok("the unreachable server is shown as a failed row, not a dead overlay",
-  /[⚠●○…]/.test(lastFrame()), "last frame:\n" + lastFrame())
+ok("the retired mcp.json is named instead of mounted",
+  lastFrame().includes("mcp.json is retired") && !lastFrame().includes("ghost"),
+  "last frame:\n" + lastFrame())
+ok("the unavailable official service is explained, not a dead overlay",
+  lastFrame().includes("MCP service unavailable"), "last frame:\n" + lastFrame())
 stdin.send("\x1b") // Esc closes the overlay; nothing may hang on the way out
 await settle(20)
 ok("the overlay closed cleanly", !lastFrame().includes("SETTINGS") && lastFrame().includes(RESUME_ID),
