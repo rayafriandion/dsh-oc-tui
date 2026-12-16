@@ -207,7 +207,7 @@ try {
   } })
   const manager = ctx.get('mcpManager')
   await until(() => manager.list().some((server) => server.name === 'host-fixture' && server.status.state === 'connected'), 'host MCP connection')
-  const mcpPage = await loadMcpSettings(ctx, null)
+  const mcpPage = await loadMcpSettings(ctx)
   assert(mcpPage.items.some((item) => item.kind === 'host-mcp-restart' && item.serverName === 'host-fixture' && !item.disabled))
   assert(mcpPage.items.some((item) => item.serverName === 'host-disabled' && item.disabled))
   let reconnected = false

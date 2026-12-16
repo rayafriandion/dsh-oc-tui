@@ -5,7 +5,7 @@
 // `runningDshVersion()` resolves `@deepseek-ai/dsh-app-boot/package.json` from
 // the process entry, so this suite writes such a package into a scratch
 // directory and points `argv[1]` at it — the same resolution the real boot does,
-// answering "0.3.0-rc.1" instead of what is installed here.
+// answering an unsupported version instead of what is installed here.
 //
 // What must hold: the page names the running version and the version to install,
 // no session is opened, no settings surface is read, ordinary keys are ignored,
@@ -27,7 +27,7 @@ const fakeHost = mkdtempSync(join(tmpdir(), "dsh-oc-tui-gate-host-"))
 process.env.DSH_HOME = smokeHome
 // A host this build has never seen: outside `engines.dsh` as well as outside
 // `dshSupport.tested`, so the refusal is unambiguous.
-const FAKE_DSH_VERSION = "0.3.0-rc.1"
+const FAKE_DSH_VERSION = "0.4.0"
 mkdirSync(join(fakeHost, "node_modules", "@deepseek-ai", "dsh-app-boot"), { recursive: true })
 writeFileSync(join(fakeHost, "node_modules", "@deepseek-ai", "dsh-app-boot", "package.json"),
   JSON.stringify({ name: "@deepseek-ai/dsh-app-boot", version: FAKE_DSH_VERSION }, null, 2))

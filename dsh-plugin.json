@@ -241,7 +241,7 @@
   {
    "target": "@deepseek-ai/dsh-base",
    "kind": "patch",
-   "description": "cordis.patch.yml inserts the tui-startup, tui-app, agent-presets and tool-ask-user rows."
+   "description": "cordis.patch.yml inserts the tui-startup, tui-app and tool-ask-user rows plus the official mcp-manager row and the version-gated Computer Use rows."
   }
  ]
 }
