@@ -320,7 +320,9 @@ await settle(30)
 stdin.send("\x1b") // close the overlay first
 await settle(30)
 settings.setField("locale", "ko")
+settings.describes = 0
 ctx.emit("loader/volatile-update", [["locale"]])
+ok("a volatile update reads all interface preferences from one live form snapshot", settings.describes === 1)
 await settle(40)
 ok("a host-initiated language change repaints the interface live",
   lastFrame().includes("새 세션") || lastFrame().includes("새로운 세션"),

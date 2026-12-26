@@ -18,3 +18,17 @@ tests/debug-mermaid.mjs
 # editor working notes and per-release draft notes — never part of the package
 .workbuddy/
 .release-notes-*.md
+
+# agent session notes, handoffs and local tooling — never part of the package
+.AGENTS.md
+HANDOFF.md
+*.handoff.md
+.agent/
+.agents/
+.claude/
+.codex/
+.cursor/
+.opencode/
+.superpowers/
+pirten-box.ps1
+pirten-workspace/

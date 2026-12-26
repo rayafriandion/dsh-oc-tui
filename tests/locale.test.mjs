@@ -104,12 +104,14 @@ class SettingsStub extends Service {
     this.writable = true
     this.documentPath = join(smokeHome, "settings.yaml")
     this.registry = new Map()
+    this.describes = 0
     this.stored = new Map()
     this.revision = 0
     this.writes = []
   }
   register(ns, schema) { this.registry.set(String(ns), schema) }
   describe() {
+    this.describes++
     return [...this.registry].map(([ns]) => ({
       ns,
       value: this.stored.get(String(ns)) ?? {},
@@ -254,6 +256,13 @@ ok("the legacy host persists the selected theme",
 ok("the new theme is painted without losing the session",
   lastScreen.cells[1][0].style.bg === "#" + getTheme("dracula").background && lastFrame().includes("New session"),
   "background: " + lastScreen.cells[1][0].style.bg)
+
+const { readTuiSettings } = await import("../lib/web-settings.js")
+settings.describes = 0
+const batch = readTuiSettings(ctx, {})
+ok("one registry read supplies language and theme", settings.describes === 1 && batch.locale === undefined && batch.theme === "dracula")
+settings.stored.set("tui-graphics", { graphics: "off" })
+ok("the next batch sees legacy edits", readTuiSettings(ctx, {}).graphics === "off" && settings.describes === 2)
 
 Object.defineProperty(process, "stdin", realStdin)
 Object.defineProperty(process, "stdout", realStdout)

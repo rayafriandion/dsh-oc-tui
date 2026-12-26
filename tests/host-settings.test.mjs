@@ -4,7 +4,7 @@ import { webSettingRows, retrySettingRows, saveHostSetting } from '../lib/host-s
 import { teamBoard, teamModeRow } from '../lib/team.js'
 import { protocolChoices } from '../lib/providers.js'
 import { hostModuleUrl } from '../lib/host.js'
-import { hostRuntime } from './host-runtime.mjs'
+import { hasHostFixture, hostRuntime } from './host-runtime.mjs'
 
 const host = hostRuntime()
 const webSchema = z.object({ searchProvider: z.string(), fetchProvider: z.string() })
@@ -36,9 +36,9 @@ for (const names of [['web', 'web-deepseek-api'], ['renamed-web', 'renamed-api']
 assert.deepEqual(webSettingRows(ctx, new Map(), true), [])
 console.log('ok   web settings preserve automatic routing and support renamed Config entries')
 
-if (host?.version === '0.2.2-rc.5') {
+if (hasHostFixture(host)) {
   const [pi, official, web, billing] = await Promise.all([
-    host.load('dsh-llm-pi-ai'), host.load('dsh-llm-deepseek'), host.load('dsh-web'), host.load('dsh-web-deepseek-api'),
+    host.load('dsh-llm-pi-ai'), host.load(host.version.startsWith('0.3.') ? 'dsh-llm-deepseek-api-key' : 'dsh-llm-deepseek'), host.load('dsh-web'), host.load('dsh-web-deepseek-api'),
   ])
   const piDescriptor = descriptor(pi.Config, { providers: { custom: { api: 'google-generative-ai', models: [{ id: 'gemini-pro' }] } } })
   assert(protocolChoices(piDescriptor).includes('google-generative-ai'))
@@ -65,9 +65,9 @@ if (host?.version === '0.2.2-rc.5') {
     ['web-deepseek-api', descriptor(billing.Config, billing.Config())],
   ]), true)
   assert.equal(actualWebRows.filter((row) => row.kind === 'host-setting').length, 4)
-  assert(hostModuleUrl('@deepseek-ai/dsh-llm', { entry: host.entry }).includes('/dsh/node_modules/'))
-  console.log('ok   actual rc.5 schemas: Gemini, web billing, provider retries, typed writes and reset')
-} else console.log('skip rc.5 schema checks (requires dsh 0.2.2-rc.5)')
+  assert.equal(await import(hostModuleUrl('@deepseek-ai/dsh-llm', { entry: host.entry })), await host.load('dsh-llm'))
+  console.log('ok   actual ' + host.version + ' schemas: Gemini, web billing, provider retries, typed writes and reset')
+} else console.log('skip schema checks (requires dsh 0.2.2-rc.5 or 0.3.0-rc.3–5)')
 
 const agent = { session: { id: 'root' } }
 const teams = {
