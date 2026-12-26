@@ -12,7 +12,7 @@ import { DSH_PACKAGE, TUI_PACKAGE, parseRegistryView, isPrerelease, coreSegments
 import { setLocale } from "../lib/i18n.js"
 import { legacyRouteOverrides, recordSelection, recordsSelections } from "../lib/model-route.js"
 import { dshBootGate, dshSupport, evaluateDshSupport, parseDshRange, runningDshVersion, satisfiesDshRange } from "../lib/dsh-version.js"
-import { renderMarkdown } from "../lib/markdown.js"
+import { renderMarkdown, wrapSegments } from "../lib/markdown.js"
 import { displayWidth, wrapText, roughTokens, truncateWidth, shortenPath, contentText, timeString, toolSummary, detectImageMediaType, imageMediaTypeFromName, decodeDataUrl, localImagePath, runeWidth, userContentBlocks } from "../lib/util.js"
 
 let failed = 0
@@ -24,6 +24,11 @@ const eq = (name, actual, expected) => {
 const ok = (name, cond) => cond ? console.log("ok   " + name) : (console.log("FAIL " + name), failed++)
 
 // ---- dsh version gate ----------------------------------------------------
+eq("recommended dsh matches the tested 0.3 host", dshSupport().recommended, "0.3.0-rc.5")
+for (const rc of [1, 2, 3, 4, 5]) {
+  eq("the shipped manifest admits dsh 0.3 rc." + rc, evaluateDshSupport("0.3.0-rc." + rc).verdict, "ok")
+}
+eq("an untested newer release stays gated", evaluateDshSupport("0.3.0-rc.6").verdict, "unsupported")
 // The plugin declares a hard range (`engines.dsh`, which dsh's own preflight also
 // enforces) and the versions this build was actually run against. Anything
 // outside the run set refuses to start: 0.2.2-rc.1 sat inside the old range and
@@ -167,6 +172,17 @@ eq("displayWidth of a lone modifier", displayWidth("\u{1F3FB}"), 0)
 eq("displayWidth of a combining accent", displayWidth("e\u0301"), 1)
 eq("displayWidth of a plain text emoji", displayWidth("🌡 sensor"), 9)
 eq("wrapText reads a joined emoji as one cell", wrapText("👨‍👩‍👧 hello", 8), ["👨‍👩‍👧 hello"])
+eq("a one-column pane advances past wide glyphs", wrapText("中a文", 1), ["�", "a", "�"])
+eq("narrow markdown advances past wide glyphs", wrapSegments([{ text: "中a文" }], 1).flat().map(s => s.text), ["�", "a", "�"])
+const joinedRun = "👨‍👩‍👧☀️中文"
+eq("hard wrapped markdown keeps joined glyphs whole", wrapSegments([{ text: joinedRun }], 2).flat().map(s => s.text), ["👨‍👩‍👧", "☀️", "中", "文"])
+const longRun = "中文".repeat(12000)
+const hardLines = wrapText(longRun, 60)
+ok("long CJK prompt wraps without text loss", hardLines.length === 800 && hardLines.join("") === longRun)
+const hardSegments = wrapSegments([{ text: longRun, link: "https://example.test/" }], 60)
+ok("long markdown wraps without losing text or links", hardSegments.length === 800
+  && hardSegments.flat().map(s => s.text).join("") === longRun
+  && hardSegments.flat().every(s => s.link === "https://example.test/"))
 eq("truncateWidth keeps a joined emoji whole", truncateWidth("👨‍👩‍👧 x", 3), "👨‍👩‍👧…")
 eq("contentText includes reasoning", contentText([{ type: "reasoning", text: "hidden" }, { type: "text", text: "visible" }]), "hiddenvisible")
 eq("contentText skips reasoning", contentText([{ type: "reasoning", text: "hidden" }, { type: "text", text: "visible" }], { skipReasoning: true }), "visible")
@@ -1492,6 +1508,7 @@ ok("claim classification is single-shot", ibApp.consumeClaimed("m2") === false)
 ok("unknown id is not steering", ibApp.consumeClaimed("nope") === false)
 ibApp.updateInboxBlock()
 ok("emptied inbox drops the block", ibApp.inboxBlock === null && ibApp.blocks.length === 0)
+ok("emptied inbox releases its cached rows", ibApp._blockLineCache.size === 0)
 
 // An ordinary removal carries outcome 'canceled' and is NOT a claim.
 const cancelApp = new App(fakeTerm)

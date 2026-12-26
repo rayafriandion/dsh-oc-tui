@@ -16,5 +16,12 @@ export function hostRuntime() {
       entry: join(root, 'lib', 'bin.js'),
       load: (name) => import(pathToFileURL(createRequire(join(root, 'package.json')).resolve('@deepseek-ai/' + name)).href),
     }
-  } catch { return null }
+  } catch (error) {
+    if (process.env.DSH_TUI_TEST_HOST) throw error
+    return null
+  }
+}
+
+export function hasHostFixture(host) {
+  return host?.version === '0.2.2-rc.5' || /^0\.3\.0-rc\.[345]$/.test(host?.version)
 }

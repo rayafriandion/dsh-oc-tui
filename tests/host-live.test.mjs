@@ -1,22 +1,29 @@
-// Real rc.5 services, session log and agent loop, driven through the TUI's TTY.
-// Only the LLM transport and startup arguments are fixtures; no network or keys.
+// Real host services, session log and agent loop, driven through the TUI's TTY.
+// The pi-ai transport talks only to a loopback fixture.
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { createServer } from 'node:http'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { hostRuntime } from './host-runtime.mjs'
+import { hasHostFixture, hostRuntime } from './host-runtime.mjs'
 
 const host = hostRuntime()
-if (host?.version !== '0.2.2-rc.5') {
-  console.log('skip host-live tests (requires dsh 0.2.2-rc.5)')
+if (!hasHostFixture(host)) {
+  console.log('skip host-live tests (requires dsh 0.2.2-rc.5 or 0.3.0-rc.3–5)')
   process.exit(0)
 }
+const modern = host.version.startsWith('0.3.')
+const benchHistory = process.argv.includes('--bench-history')
+const stressStream = process.argv.includes('--stress-stream')
+if (benchHistory || stressStream) assert(modern, 'benchmarks require a dsh 0.3 host')
+console.log('Testing dsh ' + host.version)
 const root = process.env.DSH_TUI_TEST_ROOT ? pathToFileURL(resolve(process.env.DSH_TUI_TEST_ROOT) + '/').href : new URL('../', import.meta.url).href
 const home = mkdtempSync(join(tmpdir(), 'tui-rc5-host-'))
 process.env.DSH_HOME = home
 process.env.DSH_TUI_LOCALE = 'en'
+process.env.DSH_TUI_FIXTURE_KEY = 'test-only'
 const originalEntry = process.argv[1]
 process.argv[1] = host.entry
 const { Context, Service } = await host.load('cordis')
@@ -45,19 +52,45 @@ const report = []
 let app
 const setSession = App.prototype.setSession
 App.prototype.setSession = function (...args) { app = this; return setSession.apply(this, args) }
-const frames = []
+let lastFrame = ''
 const paint = Terminal.prototype.paint
 Terminal.prototype.paint = function (screen) {
-  frames.push(screen.cells.map((row) => row.map((cell) => cell.ch ?? '').join('')).join('\n'))
+  lastFrame = screen.cells.map((row) => row.map((cell) => cell.ch ?? '').join('')).join('\n')
   return paint.call(this, screen)
 }
 const pause = () => new Promise((resolve) => setTimeout(resolve, 25))
-async function until(check, label) {
-  const deadline = Date.now() + 12000
+async function until(check, label, timeout = 12000) {
+  const deadline = Date.now() + timeout
   while (Date.now() < deadline) { if (check()) return; await pause() }
-  throw new Error('Timed out: ' + label + '\n' + frames.at(-1))
+  throw new Error('Timed out: ' + label + '\n' + lastFrame)
 }
 const requests = []
+const scenarios = []
+const replies = []
+let piRequests = 0
+const server = createServer((req, res) => {
+  req.resume()
+  piRequests++
+  const reply = replies.shift() ?? { status: 400, text: 'unexpected request' }
+  if (reply.status) {
+    res.writeHead(reply.status, { 'Content-Type': 'application/json', ...reply.headers })
+    res.end(JSON.stringify({ error: { message: reply.text } }))
+    return
+  }
+  res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+  const send = (delta, finish_reason = null) => res.write('data: ' + JSON.stringify({
+    id: 'chatcmpl-local', object: 'chat.completion.chunk', created: 1, model: 'local',
+    choices: [{ index: 0, delta, finish_reason }],
+  }) + '\n\n')
+  send({ role: 'assistant', content: reply.text })
+  if (reply.stall) return
+  if (reply.tool) {
+    send({ tool_calls: [{ index: 0, type: 'function', id: reply.tool,
+      function: { name: 'fixture_wait', arguments: JSON.stringify({ id: reply.tool }) } }] })
+  }
+  send({}, reply.tool ? 'tool_calls' : 'stop')
+  res.end('data: [DONE]\n\n')
+})
 const longModel = 'very-long-model-' + 'abcdefghij'.repeat(12) + '-end'
 class Adapter extends LlmAdapter {
   async resolveModel(provider, id) {
@@ -68,9 +101,17 @@ class Adapter extends LlmAdapter {
   }
   async *stream(options) {
     requests.push({ provider: options.provider, model: options.model, effort: options.reasoningEffort })
-    const text = 'rc5 answer ' + requests.length
+    const scenario = scenarios.shift()
+    if (scenario?.generate) return yield* scenario.generate(options.signal)
+    const text = scenario?.text ?? 'rc5 answer ' + requests.length
     yield { type: 'block-start', index: 0, blockType: 'text' }
     yield { type: 'text-delta', index: 0, text }
+    if (scenario?.wait) await scenario.wait
+    if (scenario?.fail) throw new Error('fixture transport ended early')
+    if (scenario?.stall) await new Promise(resolve => {
+      if (options.signal.aborted) resolve()
+      else options.signal.addEventListener('abort', resolve, { once: true })
+    })
     yield { type: 'block-end', index: 0, block: { type: 'text', text } }
     yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 5 } }
     yield { type: 'finish', reason: { kind: 'stop' } }
@@ -89,14 +130,22 @@ let tuiFiber
 let failure
 try {
   await mount('cordis-plugin-timer')
+  if (modern) {
+    await mount('dsh-session-store')
+    await mount('dsh-session-data-persisted')
+  }
   await mount('dsh-session-projection')
-  await mount('dsh-session')
+  if (!modern) await mount('dsh-session')
   await mount('dsh-agent')
   await mount('dsh-system-prompt')
   await mount('dsh-tools')
-  await mount('dsh-tool-executor-native')
+  await mount(modern ? 'dsh-tool-registry-native' : 'dsh-tool-executor-native')
   await mount('dsh-llm')
-  await mount('dsh-session-persistence-jsonl', { root: join(home, 'sessions'), compression: 'none' })
+  await mount('dsh-session-persistence-jsonl', { root: join(home, 'sessions'), compression: benchHistory ? 'zstd' : 'none' })
+  if (modern) {
+    await mount('dsh-session-title', { fallbackMaxWords: 5, fallbackMaxBytes: 40, maxTitleBytes: 80 })
+    await mount('dsh-session-query-sqlite', { path: ':memory:', openAt: 'never' })
+  }
   await mount('dsh-agent-loop')
   await mount('dsh-fs-local')
   await mount('dsh-working-directory')
@@ -122,7 +171,7 @@ try {
   writeFileSync(configPath, '[]')
   ctx.provide('profileContext', {
     name: 'test', dir: profile, patchPath, home, cwd: process.cwd(), installAnchor: host.entry,
-    overlays: [], startedBundles: [],
+    overlays: [], overlayPaths: [], startedBundles: [],
   })
   await mount('cordis-plugin-loader')
   const { mountRootInclude } = await host.load('dsh-app-boot')
@@ -136,25 +185,26 @@ try {
   ctx.plugin({ apply(ctx) { ctx.get('llm').registerAdapter(['fixture'], new Adapter()) } })
   await mount('dsh-commands')
   await until(() => ctx.get('agentLoop') && ctx.get('agentTeams'), 'host services')
-  tuiFiber = ctx.plugin(tui, { defaultProvider: 'fixture', defaultModel: 'first' })
+  const tuiOptions = { defaultProvider: 'fixture', defaultModel: 'first', startupCheck: 'off' }
+  tuiFiber = ctx.plugin(tui, tuiOptions)
   await tuiFiber
   input.send('hello rc5\r')
-  await until(() => requests.length === 1 && frames.at(-1)?.includes('rc5 answer 1'), 'real agent response')
+  await until(() => requests.length === 1 && lastFrame?.includes('rc5 answer 1'), 'real agent response')
   const agent = ctx.get('agents').list()[0]
   assert(agent)
   const id = String(agent.session.id)
   assert.equal(agent.model.current().model, 'first')
   assert.equal(app.blocks.find((block) => block.kind === 'user')?.steering, false)
-  report.push('ok   real rc.5 creates a session, accepts TTY input and renders an agent response')
+  report.push('ok   dsh ' + host.version + ' creates a session, accepts TTY input and renders an agent response')
   input.send('/model second\r')
   await until(() => agent.model.current().model === 'second', 'model switch')
   await until(() => app.effortSlider?.current === 'low', 'reasoning choices')
   input.send('\t')
   await until(() => agent.model.current().reasoningEffort === 'high', 'reasoning switch')
   input.send('second turn\r')
-  await until(() => requests.length === 2 && frames.at(-1)?.includes('rc5 answer 2'), 'second response')
+  await until(() => requests.length === 2 && lastFrame?.includes('rc5 answer 2'), 'second response')
   assert.deepEqual(requests[1], { provider: 'fixture', model: 'second', effort: 'high' })
-  report.push('ok   model and reasoning switches reach the actual rc.5 model request')
+  report.push('ok   model and reasoning switches reach the actual model request')
   const { loadWebSettings, loadModelSettings, loadMcpSettings, saveWebSetting } = await import(root + 'lib/web-settings.js')
   const webPage = await loadWebSettings(ctx)
   const search = webPage.items.find((item) => item.path?.[0] === 'searchProvider')
@@ -191,8 +241,8 @@ try {
   for (let moves = 0; app.settingsSelection !== longRow && moves < app.settingsItems.length; moves++) input.send('\x1b[B')
   assert.equal(app.settingsSelection, longRow)
   const modelY = app.hitRegions.find((region) => region.kind === 'settings-item' && region.settingsIndex === longRow).y
-  const initialLine = frames.at(-1).split('\n')[modelY]
-  await until(() => app.hasAnimation() && frames.at(-1).split('\n')[modelY] !== initialLine, 'focused model label scrolls on the animation timer')
+  const initialLine = lastFrame.split('\n')[modelY]
+  await until(() => app.hasAnimation() && lastFrame.split('\n')[modelY] !== initialLine, 'focused model label scrolls on the animation timer')
   assert.equal(app.settingsSelection, longRow)
   input.send('\x1b')
   await until(() => app.settingsMenuIndex === 1 && app.settingsItems.some((item) => item.kind === 'default-model'), 'return from model choices')
@@ -230,7 +280,7 @@ try {
   await until(() => ctx.get('agentTeams').isEnabled(agent), 'Team mode on')
   await ctx.get('agentTeams').createTask(agent, { subject: 'Shared rc5 task', description: 'Inspect the board' })
   input.send('/team\r')
-  await until(() => frames.at(-1)?.includes('Shared rc5 task'), 'shared task board')
+  await until(() => lastFrame?.includes('Shared rc5 task'), 'shared task board')
   assert(app.settingsItems.some((item) => item.label === 'Shared rc5 task'))
   input.send('\x1b[B')
   assert.equal(app.settingsItems[app.settingsSelection].label, 'Shared rc5 task')
@@ -253,9 +303,9 @@ try {
   await tuiFiber.dispose()
   await until(() => ctx.get('agents').list().length === 0, 'first TUI disposal')
   ctx.get('tuiStartup').resume = id
-  tuiFiber = ctx.plugin(tui, { defaultProvider: 'fixture', defaultModel: 'first' })
+  tuiFiber = ctx.plugin(tui, tuiOptions)
   await tuiFiber
-  await until(() => ctx.get('agents').list().length === 1 && frames.at(-1)?.includes('rc5 answer 2'), '--resume replay')
+  await until(() => ctx.get('agents').list().length === 1 && lastFrame?.includes('rc5 answer 2'), '--resume replay')
   const resumed = ctx.get('agents').list()[0]
   assert.equal(String(resumed.session.id), id)
   assert.equal(resumed.model.current().model, 'second')
@@ -263,12 +313,115 @@ try {
   assert.equal(teamSnapshot(ctx, resumed).tasks.length, 1)
   assert(app.blocks.filter((block) => block.kind === 'user').every((block) => !block.steering))
   input.send('after resume\r')
-  await until(() => requests.length === 3 && frames.at(-1)?.includes('rc5 answer 3'), 'resumed response')
+  await until(() => requests.length === 3 && lastFrame?.includes('rc5 answer 3'), 'resumed response')
   assert.equal(requests[2].model, 'second')
   report.push('ok   apply-time --resume restores the actual persisted session and sends another turn')
+  if (modern) {
+    input.send('/sessions\r')
+    await until(() => app.settingsItems.some(item => item.sessionId === id), 'active session in history')
+    const title = app.blocks.find(block => block.kind === 'user').text
+    await until(() => app.settingsItems.find(item => item.sessionId === id)?.label.includes(title), 'live title in history')
+    input.send('\x1b')
+    await until(() => app.settingsMenu.length > 0, 'back from history')
+    input.send('\x1b')
+    await until(() => app.overlay === null, 'return to resumed session')
+    report.push('ok   /sessions lists the live session and resolves its title')
+
+    const gate = Promise.withResolvers()
+    scenarios.push({ text: 'in flight', wait: gate.promise }, { text: 'queued response', stall: true })
+    try {
+      input.send('first queued turn\r')
+      await until(() => lastFrame?.includes('in flight') && app.blocks.some(b => b.streaming), 'paint before response finishes')
+      input.send('next queued turn\r')
+    } finally {
+      gate.resolve()
+    }
+    await until(() => lastFrame?.includes('queued response') && app.status === 'running', 'queued turn is cancellable')
+    assert.equal(app.blocks.filter(b => b.text === 'in flight').length, 1)
+    assert.equal(app.blocks.filter(b => b.text === 'next queued turn').length, 1)
+    input.send('\x1b')
+    await until(() => resumed.status === 'idle' && app.status === 'idle' && !app.hasAnimation(), 'cancel stalled request')
+    report.push('ok   live chunks render before completion, queued turn stays running and Esc stops the stream')
+
+    scenarios.push({ text: 'discarded partial', fail: true })
+    input.send('force failure\r')
+    await until(() => app.blocks.some(b => b.text?.includes('fixture transport ended early')) && app.status === 'idle', 'surface model failure')
+    assert(!app.blocks.some(b => b.text === 'discarded partial' || b.streaming))
+    assert(!app.hasAnimation())
+    const followup = resumed.followup
+    try {
+      resumed.followup = () => { throw new Error('fixture inbox rejected') }
+      input.send('force enqueue failure\r')
+      await until(() => app.blocks.some(b => b.text?.includes('fixture inbox rejected')) && app.status === 'idle', 'recover from throwing inbox')
+    } finally {
+      resumed.followup = followup
+    }
+    scenarios.push({ text: 'recovered OK' })
+    input.send('continue after errors\r')
+    await until(() => lastFrame?.includes('recovered OK') && app.status === 'idle', 'send after errors')
+    assert.equal(String(resumed.session.id), id)
+    report.push('ok   a failed stream and a rejected enqueue both allow a new turn in the same session')
+
+    await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
+    const loopback = {
+      api: 'openai-completions', baseURL: 'http://127.0.0.1:' + server.address().port + '/v1',
+      apiKeyEnv: 'DSH_TUI_FIXTURE_KEY', models: [{ id: 'local' }], streamIdleTimeoutMs: 1500,
+    }
+    await ctx.get('settings').update('llm-pi-ai', { providers: { loopback } })
+    replies.push({ status: 400, text: 'fixture bad request' }, { text: 'slow pi 2', stall: true },
+      { text: 'slow pi 3', stall: true }, { text: 'pi recovered' })
+    resumed.model.select({ provider: 'loopback', model: 'local' })
+    input.send('test bad request\r')
+    await until(() => piRequests === 1 && app.status === 'idle' && app.blocks.some(b => b.text?.includes('fixture bad request')), 'pi-ai HTTP 400')
+    input.send('test stream idle timeout\r')
+    await until(() => lastFrame?.includes('slow pi 2'), 'pi-ai partial response')
+    await until(() => app.status === 'idle' && app.blocks.some(b => b.text?.includes('idle timeout')), 'pi-ai idle timeout')
+    assert(!app.hasAnimation())
+    input.send('test interrupt\r')
+    await until(() => lastFrame?.includes('slow pi 3'), 'pi-ai manual cancel')
+    input.send('\x1b')
+    await until(() => resumed.status === 'idle' && app.status === 'idle' && !app.hasAnimation(), 'pi-ai cancellation')
+    input.send('test recovery\r')
+    await until(() => lastFrame?.includes('pi recovered') && app.status === 'idle', 'pi-ai recovered response')
+    assert.equal(piRequests, 4)
+    assert.equal(String(resumed.session.id), id)
+    report.push('ok   real pi-ai recovers from HTTP 400, idle timeout and Esc on stalled SSE in the same session')
+    await mount('dsh-llm-retry')
+    const { testRecovery } = await import('./host-recovery.mjs')
+    await testRecovery({ ctx, agent: resumed, app, input, until, report, replies, loopback,
+      screen: () => lastFrame, requests: () => piRequests })
+    await tuiFiber.dispose()
+    await until(() => ctx.get('agents').list().length === 0, 'disposal after interruption')
+    tuiFiber = ctx.plugin(tui, tuiOptions)
+    await tuiFiber
+    await until(() => app.sessionId === id && lastFrame.includes('after tool interruption'), 'replay after interruption')
+    assert(!app.hasAnimation())
+    assert(!app.blocks.some(b => b.streaming || b.text?.includes('uncommitted prefix')))
+    assert.equal(app.blocks.filter(b => b.text === 'retried successfully').length, 1)
+    const replayedTools = app.blocks.filter(b => b.kind === 'tool')
+    assert.deepEqual(replayedTools.map(b => [b.callId, b.status]), [['first_call', 'ok'], ['second_call', 'error']])
+    assert.equal(replayedTools[0].result, 'first_call result')
+    report.push('ok   --resume restores the successful retry and interrupted tool without transient state')
+    if (stressStream) {
+      const agent = ctx.get('agents').list()[0]
+      agent.model.select({ provider: 'fixture', model: 'first' })
+      const { stressStreaming } = await import('./stress-stream.mjs')
+      const samples = await stressStreaming({ agent, app, input, until, scenarios, screen: () => lastFrame })
+      report.push(JSON.stringify(samples, null, 2))
+    }
+    if (benchHistory) {
+      await tuiFiber.dispose()
+      const { benchmarkHistory } = await import('./bench-history.mjs')
+      const { SessionMetrics } = await import(root + 'lib/metrics.js')
+      const measurements = await benchmarkHistory({ ctx, tui, input, Terminal, App, SessionMetrics, getApp: () => app })
+      report.push(JSON.stringify(measurements, null, 2))
+    }
+  }
 } catch (error) {
   failure = error
 } finally {
+  server.close()
+  server.closeAllConnections()
   try { await tuiFiber?.dispose() } catch {}
   for (const [, fiber] of fibers.reverse()) { try { await fiber.dispose() } catch {} }
   App.prototype.setSession = setSession
@@ -280,5 +433,5 @@ try {
 }
 console.log(report.join('\n'))
 if (failure) { console.error(failure); process.exit(1) }
-console.log('all actual rc.5 host tests passed')
+console.log('all actual dsh ' + host.version + ' host tests passed')
 process.exit(0)
