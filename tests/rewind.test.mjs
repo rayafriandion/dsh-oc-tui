@@ -8,6 +8,7 @@ import {
   contentLabel,
   createdPathsAfter,
   formatRestore,
+  latestTurnCut,
   listRewindPoints,
   mutationPathsAfter,
   parseRewindArgs,
@@ -26,6 +27,13 @@ const ok = (name, cond) => cond ? console.log('ok   ' + name) : (console.log('FA
 
 function ev(seq, type, data = {}) {
   return { seq, time: seq * 1000, type, data }
+}
+
+eq('a crash before the first turn ends has no fork point', latestTurnCut([ev(0, 'turn/start')]), 0)
+const stopped = [ev(0, 'turn/start'), ev(1, 'turn/end', { reason: 'canceled' }), ev(2, 'session/title')]
+eq('a stopped turn includes standalone changes', latestTurnCut(stopped), 3)
+for (const type of ['turn/start', 'step/start', 'agent/inbox/spliced']) {
+  eq('fork excludes a trailing ' + type, latestTurnCut([...stopped, ev(3, type), ev(4, 'assistant/message')]), 3)
 }
 function user(seq, text) {
   return ev(seq, 'user/message', {

@@ -9,7 +9,7 @@ import { Terminal } from "../lib/term.js"
 import { App, THEME } from "../lib/ui.js"
 import { renderBootBlock } from "../lib/boot-block.js"
 import { DEFAULT_THEME, THEME_IDS, getTheme } from "../lib/themes.js"
-import { runeWidth } from "../lib/util.js"
+import { displayWidth, runeWidth } from "../lib/util.js"
 import { setLocale } from "../lib/i18n.js"
 
 let failed = 0
@@ -257,10 +257,8 @@ for (const [COLS, ROWS, cwd, branch] of [
     ok(`${COLS}x${ROWS} header shows the project folder`, row0.includes("harness") || row0.includes(cwd))
     if (branch) ok(`${COLS}x${ROWS} header names the branch`, row0.includes("git: " + branch), JSON.stringify(row0))
   } else {
-    // Tight rows keep the session title instead; the workspace yields whole,
-    // and a clipped title is marked with an ellipsis, never a hard cut.
-    ok(`${COLS}x${ROWS} narrow header keeps the title`, row0.includes("Workspa"), JSON.stringify(row0))
-    ok(`${COLS}x${ROWS} narrow header marks the cut`, row0.includes("…"))
+    // The tab takes precedence over the workspace on tight rows.
+    ok(`${COLS}x${ROWS} narrow header fits the tab`, row0.includes("Workspace row") && row0.includes("+"))
     ok(`${COLS}x${ROWS} narrow header drops the workspace`, !row0.includes("WORKSPACE") && !row0.includes("git: "))
   }
 }
@@ -274,6 +272,124 @@ for (const [COLS, ROWS, cwd, branch] of [
   ok("title screen header carries no workspace", !rows[0].includes("WORKSPACE"))
   const layout = app._layout()
   ok("header is one row", layout.headerH === 1 && layout.transcriptTop === 1)
+}
+
+{
+  const terminal = { cols: 103, rows: 24, on() {} }
+  const app = new App(terminal)
+  app.setSession({ id: "s", title: "current" })
+  const paintTabs = (count, active) => {
+    app.sessionTabs = Array.from({ length: count }, (_, index) => ({
+      title: index + " 项目工作区".repeat(10), active: index === active,
+      running: index === 0, waiting: index === 1,
+    }))
+    const row = app.render().cells[0].map(c => c.ch).join("")
+    const tabs = app.hitRegions.filter(hit => hit.kind === "session-tab" && hit.width > 1)
+    const widths = tabs.map(hit => hit.width)
+    ok(count + " tabs share the row to within a cell", Math.max(...widths) - Math.min(...widths) <= 1)
+    ok(count + " tabs keep the active title in view", tabs.some(hit => hit.index === active) && row.includes(active + " 项"))
+    ok(count + " tabs have individual close targets", tabs.every(hit =>
+      app.hitTest(hit.x + 2, 0)?.index === hit.index &&
+      app.hitRegions.some(close => close.kind === "tab-close" && close.index === hit.index &&
+        close.x >= hit.x && close.x + close.width <= hit.x + hit.width)))
+    ok(count + " tabs fit wide titles and leave space for new", row.includes("…") && row.endsWith(" + "))
+    return { tabs, row }
+  }
+  const pair = paintTabs(2, 0)
+  ok("running and waiting tabs have distinct marks", pair.row.includes("●") && pair.row.includes("!"))
+  const four = paintTabs(4, 2)
+  ok("opening more tabs reduces each width", four.tabs[0].width < pair.tabs[0].width)
+  terminal.cols = 42
+  const middle = paintTabs(12, 6)
+  ok("overflow exposes both neighbours", middle.row.includes("‹") && middle.row.includes("›"))
+  ok("overflow arrows point to the nearest hidden tabs",
+    app.hitTest(0, 0)?.index === middle.tabs[0].index - 1 &&
+    app.hitTest(terminal.cols - 4, 0)?.index === middle.tabs.at(-1).index + 1)
+  for (const x of [0, terminal.cols - 4]) {
+    app.hoverFocus(x, 0)
+    ok("hover lights only the overflow button at " + x,
+      app.render().cells[0][x].style.bg === app.theme.accent && !app.hasAnimation())
+  }
+  paintTabs(12, 11)
+}
+
+{
+  const originalNow = Date.now
+  let now = 10_000
+  Date.now = () => now
+  try {
+    const terminal = { cols: 43, rows: 24, on() {} }
+    const app = new App(terminal)
+    app.setSession({ id: "current", title: "current" })
+    app.sessionTabs = [
+      { active: true, title: "当前会话标题也很长，直到最后" },
+      { title: "abc🧑‍💻e\u0301中文会话标题的末尾", running: true },
+    ]
+    const header = () => app.render().cells[0]
+    const text = row => row.map(c => c.ch).join("")
+    const initial = header()
+    const hit = (kind, index) => app.hitRegions.find(h => h.kind === kind && h.index === index)
+    const second = hit("session-tab", 1).x
+    const close = hit("tab-close", 1).x
+    const plus = hit("tab-new").x
+    ok("active and idle tabs are distinct without animating", initial[2].style.bg !== initial[second + 2].style.bg && !app.hasAnimation())
+    app.hoverFocus(2, 0)
+    ok("the active tab responds to hover", header()[2].style.underline && app.hasAnimation())
+    ok("moving directly to another tab repaints", app.hoverFocus(second + 2, 0))
+    const hot = header()
+    ok("hover previews a background tab without selecting it",
+      !hot[2].style.underline && hot[second + 2].style.underline && hot[second + 2].style.bg !== initial[second + 2].style.bg &&
+      hot[0].ch === "▸" && hot[second].ch === "●" && text(hot) === text(initial))
+    ok("motion inside the same title keeps the scroll clock", !app.hoverFocus(second + 3, 0))
+    let stable = true, sawTail = false, looped = false, sawJoined = false
+    for (let frame = 0; frame < 50; frame++) {
+      now += 100
+      app.sessionTabs = app.sessionTabs.map(tab => ({ ...tab }))
+      const row = header()
+      const line = text(row)
+      stable &&= displayWidth(line) === terminal.cols && text(row.slice(0, second + 2)) === text(initial.slice(0, second + 2))
+        && text(row.slice(close)) === " ×  + " && app.hitTest(close, 0).kind === "tab-close"
+      sawJoined ||= row[second + 2].ch === "🧑‍💻" && row[second + 3].ch === "" && row[second + 4].ch === "e\u0301"
+      sawTail ||= line.includes("末尾")
+      looped ||= sawTail && line === text(initial)
+    }
+    ok("scroll keeps wide glyphs, the other tab and its controls intact", stable && sawJoined)
+    ok("a long tab shows its tail and loops while hovered", looped)
+    app.hoverFocus(close, 0)
+    const closing = header()
+    ok("hovering the close target resets the title and highlights the whole button",
+      !app.hasAnimation() && text(closing) === text(initial) && closing.slice(close, close + 3).every(c => c.style.bg === app.theme.error))
+    app.hoverFocus(plus, 0)
+    ok("new tab button gives feedback", header()[plus + 1].style.bg === app.theme.accent)
+    ok("moving onto empty space clears feedback", app.hoverFocus(-1, 0) && header()[plus + 1].style.bg === initial[plus + 1].style.bg)
+    app.sessionTabs[1].title = "short"
+    app.hoverFocus(second + 2, 0)
+    ok("a fitting title highlights without animating", header()[second + 2].style.underline && !app.hasAnimation())
+    app.sessionTabs[1].title = "a new long title after rename"
+    ok("a title updated under the pointer starts from the beginning", text(header()).includes("a new long") && app.hasAnimation())
+    terminal.cols = 100
+    ok("a resize drops stale hover targets", text(header()).includes("after rename") && !app.hasAnimation())
+
+    for (const cols of [42, 90]) {
+      terminal.cols = cols
+      app.openSettings([{ kind: "session", label: "history-" + "历史标题".repeat(5) + "结尾", value: "12:34" }])
+      const screen = app.render()
+      const row = hit("settings-item")
+      const start = text(screen.cells[row.y])
+      ok(cols + " columns: history is still on open", start.includes("history-") && !app.hasAnimation())
+      app.hoverFocus(row.x + 5, row.y)
+      app.render()
+      now += 1500
+      const moved = app.render()
+      ok(cols + " columns: hovered history title scrolls without moving the timestamp",
+        text(moved.cells[row.y]) !== start && text(moved.cells[row.y + (cols < 50 ? 1 : 0)]).includes("12:34") && app.hasAnimation())
+      app.hoverFocus(0, 0)
+      ok(cols + " columns: leaving history restores the title and suppresses tab hover",
+        text(app.render().cells[row.y]) === start && !app.hasAnimation())
+    }
+  } finally {
+    Date.now = originalNow
+  }
 }
 
 // ---- session stats strip and window ----------------------------------------
@@ -940,7 +1056,7 @@ for (const locale of ["en", "zh-CN", "de", "ru"]) {
     ok(`${locale} ${cols}x${rows}: all setting rows and tabs are clickable inside the terminal`,
       app.hitRegions.filter((region) => region.kind.startsWith("settings-")).every((region) =>
         region.x >= 0 && region.y >= 0 && region.x + region.width <= cols && region.y + region.height <= rows))
-    const restoredHeader = home.cells[0].findIndex((cell) => cell.ch === "D")
+    const restoredHeader = home.cells[0].findIndex((cell) => cell.ch === "▸")
     ok(`${locale} ${cols}x${rows}: dialog dims the background`,
       settings.cells[0][restoredHeader].style.fg !== home.cells[0][restoredHeader].style.fg)
     app.overlay = null
