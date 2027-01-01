@@ -24,7 +24,11 @@ const eq = (name, actual, expected) => {
 const ok = (name, cond) => cond ? console.log("ok   " + name) : (console.log("FAIL " + name), failed++)
 
 // ---- dsh version gate ----------------------------------------------------
-eq("recommended dsh matches the tested 0.3 host", dshSupport().recommended, "0.3.0-rc.5")
+eq("recommended dsh matches the tested 0.4 host", dshSupport().recommended, "0.4.0-rc.2")
+eq("the shipped manifest admits the tested 0.4 host", evaluateDshSupport("0.4.0-rc.2").verdict, "ok")
+for (const v of ["0.4.0-rc.1", "0.4.0-rc.3", "0.4.0"]) {
+  eq("untested 0.4 host stays gated: " + v, evaluateDshSupport(v).verdict, "unsupported")
+}
 for (const rc of [1, 2, 3, 4, 5]) {
   eq("the shipped manifest admits dsh 0.3 rc." + rc, evaluateDshSupport("0.3.0-rc." + rc).verdict, "ok")
 }
@@ -479,12 +483,20 @@ const modelTab = await loadModelSettings(fakeCtx)
 ok("model tab carries the left menu", modelTab.menu.map((entry) => entry.label).join(",") === "Main,Model,Update,MCP" && modelTab.menuIndex === 1 && modelTab.title === "Model")
 // Multi-level Model tab: the overview is a short hub (default route + one row
 // per provider) and each provider's fields open on their own page.
-const modelOverview = await loadModelOverview(fakeCtx)
+let credentialReads = 0
+const measuredCtx = {
+  get: name => name === 'credentials'
+    ? { describe(ref) { credentialReads++; return fakeCredentials.describe(ref) } }
+    : fakeCtx.get(name),
+}
+const modelOverview = await loadModelOverview(measuredCtx)
+eq("model overview skips per-provider credential reads", credentialReads, 0)
 ok("model overview keeps the default route rows", modelOverview.items.some((item) => item.kind === "default-model") && modelOverview.items.some((item) => item.kind === "default-provider") && modelOverview.items.some((item) => item.field === "reasoningEffort"))
 ok("model overview lists configured providers as page rows", modelOverview.items.filter((item) => item.kind === "model-provider").map((item) => item.providerId).join(",") === "first,second")
 ok("model overview drops the flattened provider fields", !modelOverview.items.some((item) => item.kind === "path" || item.kind === "secret" || item.kind === "provider-models" || item.kind === "provider-model" || item.kind === "input-modalities"))
 ok("model overview keeps add-provider", modelOverview.items.some((item) => item.kind === "provider-add"))
-const firstProviderPage = await loadModelProviderPage(fakeCtx, "first")
+const firstProviderPage = await loadModelProviderPage(measuredCtx, "first")
+eq("only the visible provider needs a credential read", credentialReads, 1)
 ok("provider page starts with a back row", firstProviderPage.items[0]?.kind === "model-page-back")
 ok("provider page carries its own fields", firstProviderPage.items.some((item) => item.kind === "path" && item.label === "Provider URL") && firstProviderPage.items.some((item) => item.kind === "secret") && firstProviderPage.items.some((item) => item.kind === "provider-models" && item.providerId === "first") && firstProviderPage.items.some((item) => item.kind === "provider-model" && item.providerId === "first") && firstProviderPage.items.some((item) => item.kind === "input-modalities"))
 ok("provider page stays scoped to its provider", !firstProviderPage.items.some((item) => item.providerId === "second" || item.label === "Second"))
@@ -887,7 +899,8 @@ const screen = app.render()
 ok("render has rows", screen.rows === 30)
 ok("render has cols", screen.cols === 100)
 // header
-ok("header text", screen.cells[0].slice(0, 20).map((c) => c.ch).join("").includes("DeepSeek"))
+ok("session tab replaces the brand bar", !screen.cells[0].map((c) => c.ch).join("").includes("DeepSeek Harness TUI")
+  && app.hitRegions.some(hit => hit.kind === "session-tab" && hit.index === 0))
 const headerRows = screen.cells.slice(0, 2).map((r) => r.map((c) => c.ch).join("")).join(NL2)
 eq("single session title in header", (headerRows.match(/Test/g) ?? []).length, 1)
 ok("session id hidden from header", !headerRows.includes("t1"))

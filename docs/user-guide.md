@@ -80,7 +80,7 @@ dsh --version
 pnpm --version
 ```
 
-**Compatibility.** The recommended host is dsh `0.3.0-rc.5`. This build also retains verification entries for `0.3.0-rc.4`, `0.3.0-rc.3`, `0.3.0-rc.2`, `0.3.0-rc.1`, `0.2.3-alpha.4`, `0.2.2-rc.5`, `0.2.2-rc.1`, `0.2.1-rc.5`, `0.2.1-rc.2`, `0.2.0-rc.2`, `0.1.2-rc.1` and `0.1.1-rc.2`. The 0.3 releases from rc.1 through rc.5 have been tested against the real host. The supported range is declared as `engines.dsh` (`>=0.1.1-rc.2 <0.3.0-0 || >=0.3.0-rc.1 <=0.3.0-rc.5`) in `package.json`: since dsh 0.2.1 the install gate reads that declaration first and ignores the peer list, so a host outside the range is refused at load until its exact version is exempted with `dsh plugin allow-version`. dsh 0.3 requires Node.js `^24.22.3 || >=26.13.1`; the plugin's own Node range remains `^22.19 || >=24`. DSH renamed parts of the session API in 0.1.2 — `Session.events` became `snapshotEvents()` — and this plugin reads whichever accessor the host provides, so one build serves both lines.
+**Compatibility.** The recommended host is dsh `0.4.0-rc.2`. This build also retains verification entries for `0.3.0-rc.5`, `0.3.0-rc.4`, `0.3.0-rc.3`, `0.3.0-rc.2`, `0.3.0-rc.1`, `0.2.3-alpha.4`, `0.2.2-rc.5`, `0.2.2-rc.1`, `0.2.1-rc.5`, `0.2.1-rc.2`, `0.2.0-rc.2`, `0.1.2-rc.1` and `0.1.1-rc.2`. The 0.3 releases from rc.1 through rc.5 have been tested against the real host. The supported range is declared as `engines.dsh` (`>=0.1.1-rc.2 <0.3.0-0 || >=0.3.0-rc.1 <=0.3.0-rc.5 || =0.4.0-rc.2`) in `package.json`: since dsh 0.2.1 the install gate reads that declaration first and ignores the peer list, so a host outside the range is refused at load until its exact version is exempted with `dsh plugin allow-version`. dsh 0.3 and `0.4.0-rc.2` require Node.js `^24.22.3 || >=26.13.1`; the plugin's own Node range remains `^22.19 || >=24`. DSH renamed parts of the session API in 0.1.2 — `Session.events` became `snapshotEvents()` — and this plugin reads whichever accessor the host provides, so one build serves both lines.
 
 **dsh 0.2.2 changed how a model is chosen, and this build follows both lines.** From `0.2.2-rc.1` the step's route is fixed before prompt assembly and before `agent/pre-step`, and the `agent/request` waterfall now *rejects* a listener that proposes another provider, model or reasoning effort — it throws `agent/request proposed "…" after step preparation fixed "…"` and the turn dies. A choice has to be recorded between steps with `agent.model.select()`, which appends a durable `model/selection` event. This plugin detects `agent.model.select` on the live agent: when it exists, `/model`, `/provider`, the reasoning slider and the stored reasoning level all go through it, and the waterfall is left untouched; on `0.2.1` and older, where no agent owns a selection, the waterfall still carries them. One build serves both — nothing to configure. Reading a session's route now prefers the recorded selection over the options it was created with, so a resumed session shows the model it will actually use. The rc.5 integration is tested with the actual host services, a local model transport fixture and a local MCP server: session creation, route and reasoning changes, profile settings, Team tasks, and `--resume` followed by another turn. Host API imports resolve from the running dsh installation so stale profile peer links cannot mix host generations. Normal inbox turns no longer receive a steering badge. dsh itself requires Node.js `24.9` or newer; the plugin's Node.js range remains `^22.19 || >=24`.
 
@@ -255,7 +255,9 @@ Choose a color theme under `Ctrl+P → Main → Theme`. DeepSeek Standard is the
 | `Ctrl+E` | Toggle the thinking-intensity slider below the composer. |
 | `Ctrl+G` | Empty page: open the git branch switcher. Inside a session: a note that it is empty-page only. |
 | `Tab` | Complete a slash suggestion; otherwise cycle the thinking intensity. In Settings, switch categories. |
-| `Ctrl+N` | New session. |
+| `Ctrl+N` | Open a new session page. |
+| `Ctrl+←` / `Ctrl+→` | Switch to the previous or next session tab. |
+| `Ctrl+W` | Close the current tab and keep the saved session. |
 | `Ctrl+D` | In Settings → Manage sessions: delete the focused session (press twice to confirm). |
 | `Ctrl+L` | Clear the transcript view. |
 | `Up` / `Down` | Move the caret across a multi-line prompt; on the first/last row, step through input history. |
@@ -272,9 +274,25 @@ Choose a color theme under `Ctrl+P → Main → Theme`. DeepSeek Standard is the
 
 ### Slash commands
 
-Built in: `/help` `/settings` `/new` `/sessions` `/resume [id]` `/archive [id]` `/archive-all` `/model <id>` `/provider <route>` `/rewind` `/branch` `/stats` `/clear` `/cancel` `/quit` (`/exit` also works).
+Built in: `/help` `/settings` `/new` `/sessions [query]` `/fork` `/resume [id]` `/archive [id]` `/archive-all` `/model <id>` `/provider <route>` `/rewind` `/branch` `/stats` `/clear` `/cancel` `/quit` (`/exit` also works).
 
 Typing `/` opens a bounded suggestion list. Use `↑`/`↓` to select, `Tab` or a click to complete, and `Esc` to dismiss it while keeping the draft. `Enter` completes an unfinished command; an exact command executes immediately.
+
+**Parallel sessions.** Click `+`, press `Ctrl+N`, or enter `/new` to start a session. Starting or resuming a session uses the current tab on the welcome page and opens another tab from an existing conversation. Opening the same session twice brings its tab into focus. Rewinding a conversation opens the fork in a separate tab.
+
+Click a tab or scroll over the tab bar to switch. Tabs share the available width equally. On narrow screens the arrows reveal hidden tabs. The active tab has a highlighted background. Hovering over a tab underlines its title without switching sessions. The `+`, `×` and arrow buttons also light up on hover.
+
+If a title ends in `…` in the tab bar or the `/sessions` list, hover over it for about half a second to scroll through the full title. Move the pointer away to return to the beginning.
+
+Each tab keeps its draft, scroll position and response progress. A `●` marks a running request and `!` marks a request for input. Replies continue in the background. `Esc` affects only the active tab. Click `×` to close a tab after the request finishes or you cancel it. Closing the last tab returns to the welcome page. `/quit` exits the entire TUI. Sessions in the same workspace share changes to files.
+
+**Session controls in dsh `0.4.0-rc.2`**
+
+- Type `/sessions keyword` or press `/` or `Ctrl+F` in the session list. The host’s local index searches titles, prompts, replies, thinking and tool calls by default. Use the arrow keys to select a match, `Enter` to open it and `Esc` to clear the search. A partial-results notice appears while indexing or when the result limit is reached. Archive and delete shortcuts are inactive during search.
+- Use `/fork` to branch into a new tab after the last completed or manually stopped turn. The parent and workspace files stay intact. Use `/rewind` to branch before a prompt.
+- Stopping generation keeps queued messages in the original session. Press `Enter` with an empty composer to resume the queue. New tabs inherit Team mode from the source session. Resumed sessions keep their saved setting.
+- In `Ctrl+P` → Model → Auxiliary model, select the primary model, shared auxiliary model or a configured provider and model for titles, translation, timeline reports and auto review. Enter a supported reasoning effort or clear the field to restore the default. The selected provider receives task content and may charge for it.
+- Deletion asks the host for an exclusive write lock. If another process owns the session or the backend refuses deletion, the TUI reports a failure and keeps the record. Search and auxiliary model controls stay hidden on hosts without those services.
 
 **Opening a past session.** Enter `/sessions` or `/resume` without an ID to open the session manager. It shows IDs and timestamps first, then fills in titles for the visible rows. Select a row with the arrow keys or mouse wheel and press Enter to resume it. Use `/resume <id>` to open a known session directly.
 

@@ -3,7 +3,7 @@
  "manifestVersion": "0.15",
  "id": "io.github.rayafriandion.dsh-oc-tui",
  "name": "dsh-oc-tui",
- "version": "0.5.1",
+ "version": "0.5.2",
  "license": "LGPL-3.0-or-later",
  "source": {
   "repository": "https://github.com/rayafriandion/dsh-oc-tui"
@@ -179,6 +179,36 @@
     "name": "cancel",
     "spec": {
      "title": "Cancel the running turn",
+     "placements": [
+      {
+       "apiVersion": "tui.dsh/v1alpha1",
+       "kind": "CommandLine"
+      }
+     ]
+    }
+   },
+   {
+    "id": "io.github.rayafriandion.dsh-oc-tui.sessions",
+    "apiVersion": "commands.dsh/v1alpha1",
+    "kind": "Command",
+    "name": "sessions",
+    "spec": {
+     "title": "Manage sessions",
+     "placements": [
+      {
+       "apiVersion": "tui.dsh/v1alpha1",
+       "kind": "CommandLine"
+      }
+     ]
+    }
+   },
+   {
+    "id": "io.github.rayafriandion.dsh-oc-tui.fork",
+    "apiVersion": "commands.dsh/v1alpha1",
+    "kind": "Command",
+    "name": "fork",
+    "spec": {
+     "title": "Fork after the last completed or stopped turn",
      "placements": [
       {
        "apiVersion": "tui.dsh/v1alpha1",

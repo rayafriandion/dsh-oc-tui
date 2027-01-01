@@ -23,5 +23,5 @@ export function hostRuntime() {
 }
 
 export function hasHostFixture(host) {
-  return host?.version === '0.2.2-rc.5' || /^0\.3\.0-rc\.[345]$/.test(host?.version)
+  return host?.version === '0.2.2-rc.5' || /^0\.3\.0-rc\.[345]$/.test(host?.version) || host?.version === '0.4.0-rc.2'
 }

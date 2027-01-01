@@ -114,6 +114,7 @@ class AgentsStub extends Service {
   }
   async resume({ resumeSessionId }) {
     this.resumed.push(String(resumeSessionId))
+    if (this.holdResume) await this.holdResume
     const opened = await this.create({ sessionId: resumeSessionId, meta: { cwd: process.cwd() } })
     opened.agent.session.header = { ...opened.agent.session.header, resumed: true }
     opened.agent.session.snapshotEvents = () => [
@@ -301,6 +302,54 @@ ctx.emit("session/event", liveSession, {
 await settle(10)
 ok("reasoning-only changes do not add a model switch notice",
   replayApp.blocks.filter((block) => block.kind === "model-change").length === externalChanges.length)
+
+// Keep a resume in flight while changing focus and requesting the same id.
+// Switching away must neither lose the handle nor redirect the replay.
+const agents = ctx.get("agents")
+const opening = Promise.withResolvers()
+agents.holdResume = opening.promise
+stdin.send("/resume slow-tab\r")
+stdin.send("\x1b[1;5D")
+stdin.send("/resume slow-tab\r")
+stdin.send("\x1b[1;5D")
+stdin.send("draft while waiting")
+opening.resolve()
+await settle(15)
+ok("a pending resume already has a tab", agents.resumed.filter(id => id === "slow-tab").length === 1)
+ok("late resume does not steal focus or the original draft",
+  replayApp.sessionTabs.length === 2 && replayApp.sessionTabs[0].active
+    && replayApp.inputText === "draft while waiting" && lastFrame().includes("draft while waiting"))
+ctx.emit("session/event", agents.get("slow-tab").session, {
+  type: "session/title", time: Date.now(), data: { title: "renamed background tab" },
+})
+await settle(10)
+ok("a background title updates only its own tab", lastFrame().split("\n")[0].includes("renamed background tab")
+  && replayApp.title !== "renamed background tab")
+ctx.emit("session/event", agents.get("slow-tab").session, {
+  type: "session/title", time: Date.now(), data: { title: "preview-" + "长标题".repeat(10) },
+})
+await settle(10)
+const tabX = replayApp.hitRegions.find(hit => hit.kind === "session-tab" && hit.index === 1).x + 3
+const header = () => lastFrame().split("\n")[0]
+const beforeHover = header()
+stdin.send("\x1b[<35;" + tabX + ";1M")
+for (let i = 0; i < 60 && header() === beforeHover; i++) await sleep(25)
+ok("mouse motion scrolls a background title on the real animation timer without switching",
+  beforeHover.includes("preview-") && !header().includes("preview-") && replayApp.hasAnimation()
+    && replayApp.sessionTabs[0].active && replayApp.inputText === "draft while waiting")
+stdin.send("\x1b[<35;" + tabX + ";2M")
+ok("moving to the transcript resets the title immediately", header() === beforeHover && !replayApp.hasAnimation())
+stdin.send("\x1b[<35;" + tabX + ";1M")
+stdin.send("\x1b[1;5C")
+ok("switching reveals the completed replay", lastFrame().includes("slow-tab") && !lastFrame().includes("draft while waiting"))
+stdin.send("\x1b[1;5D")
+ok("switching back has no stale tab hover", header() === beforeHover && !replayApp.hasAnimation())
+stdin.send("\x1b[1;5C")
+stdin.send("\x17")
+ok("closing the resumed tab returns to the original draft", lastFrame().includes("draft while waiting"))
+stdin.send("\x15")
+stdin.send("\x17")
+ok("closing the final tab returns to the welcome page", lastFrame().includes("Ctrl+P") && lastFrame().includes("DeepSeek Harness"))
 
 // ---- teardown -----------------------------------------------------------
 Terminal.prototype.paint = realPaint

@@ -11,13 +11,14 @@ import { hasHostFixture, hostRuntime } from './host-runtime.mjs'
 
 const host = hostRuntime()
 if (!hasHostFixture(host)) {
-  console.log('skip host-live tests (requires dsh 0.2.2-rc.5 or 0.3.0-rc.3–5)')
+  console.log('skip host-live tests (requires dsh 0.2.2-rc.5, 0.3.0-rc.3–5 or 0.4.0-rc.2)')
   process.exit(0)
 }
-const modern = host.version.startsWith('0.3.')
+const modern = !host.version.startsWith('0.2.')
+const v4 = host.version.startsWith('0.4.')
 const benchHistory = process.argv.includes('--bench-history')
 const stressStream = process.argv.includes('--stress-stream')
-if (benchHistory || stressStream) assert(modern, 'benchmarks require a dsh 0.3 host')
+if (benchHistory || stressStream) assert(modern, 'benchmarks require dsh 0.3 or later')
 console.log('Testing dsh ' + host.version)
 const root = process.env.DSH_TUI_TEST_ROOT ? pathToFileURL(resolve(process.env.DSH_TUI_TEST_ROOT) + '/').href : new URL('../', import.meta.url).href
 const home = mkdtempSync(join(tmpdir(), 'tui-rc5-host-'))
@@ -50,8 +51,8 @@ Object.defineProperty(process, 'stdin', { configurable: true, value: input })
 Object.defineProperty(process, 'stdout', { configurable: true, value: new Output() })
 const report = []
 let app
-const setSession = App.prototype.setSession
-App.prototype.setSession = function (...args) { app = this; return setSession.apply(this, args) }
+const render = App.prototype.render
+App.prototype.render = function (...args) { app = this; return render.apply(this, args) }
 let lastFrame = ''
 const paint = Terminal.prototype.paint
 Terminal.prototype.paint = function (screen) {
@@ -118,6 +119,118 @@ class Adapter extends LlmAdapter {
   }
 }
 const ctx = new Context()
+
+async function testSessionTabs() {
+  const first = app
+  const parent = ctx.get('agents').list()[0]
+  parent.model.select({ provider: 'fixture', model: 'first' })
+  await until(() => first.model === 'first', 'restore fixture route')
+  const click = hit => input.send('\x1b[<0;' + (hit.x + 1) + ';1M')
+  const agents = () => ctx.get('agents').list()
+  if (v4) await ctx.get('agentTeams').setEnabled(parent, true)
+  const gate = Promise.withResolvers()
+  scenarios.push({ text: 'alpha stream', wait: gate.promise }, { text: 'beta stream', stall: true })
+  let second
+  try {
+    input.send('alpha input\r')
+    await until(() => lastFrame.includes('alpha stream') && first.status === 'running', 'first tab streaming')
+    input.send('draft A')
+    click(first.hitRegions.find(hit => hit.kind === 'tab-new'))
+    await until(() => app.titleScreen && app.sessionTabs.length === 2, 'new tab from a running session')
+    assert(app.sessionTabs[0].running)
+    input.send('\x0e')
+    assert.equal(app.sessionTabs.length, 2)
+    input.send('beta input\r')
+    await until(() => agents().length === 2 && lastFrame.includes('beta stream'), 'concurrent second session')
+    second = app
+    if (v4) assert(ctx.get('agentTeams').isEnabled(agents().find(agent => agent !== parent)))
+    assert(second.sessionTabs.every(tab => tab.running))
+    assert(!lastFrame.includes('alpha stream'))
+    input.send('\x17')
+    assert.equal(agents().length, 2)
+    assert.equal(app, second)
+    input.send('draft B')
+    input.send('\x1b[1;5D')
+    assert.equal(app, first)
+    assert.equal(app.inputText, 'draft A')
+    assert(!lastFrame.includes('beta stream'))
+    input.send('\x1b[1;5C')
+    assert.equal(app.inputText, 'draft B')
+    input.send('\x15')
+    input.send('\x1b')
+    await until(() => second.status === 'idle', 'cancel only the second turn')
+    assert.equal(parent.status, 'running')
+  } finally {
+    gate.resolve()
+  }
+  await until(() => first.status === 'idle' && !second.sessionTabs[0].running, 'background completion')
+  assert.equal(app, second)
+  assert.equal(first.blocks.filter(b => b.text === 'alpha stream' && !b.streaming).length, 1)
+  assert(!second.blocks.some(b => b.text === 'alpha stream'))
+  const secondId = second.sessionId
+  const secondTitle = second.tabTitle()
+  input.send('/resume ' + first.sessionId + '\r')
+  await until(() => app === first, 'focus an already open session')
+  assert.equal(app.inputText, 'draft A')
+  assert.equal(app.sessionTabs.length, 2)
+  input.send('\x15')
+  click(app.hitRegions.find(hit => hit.kind === 'tab-close' && hit.index === 1))
+  await until(() => agents().length === 1 && app.sessionTabs.length === 1, 'release inactive handle')
+  input.send('/sessions\r')
+  await until(() => app.settingsItems.some(item => item.sessionId === secondId), 'closed session in history')
+  app.setSettingsSelection(app.settingsItems.findIndex(item => item.sessionId === secondId))
+  input.send('\r')
+  await until(() => app.sessionId === secondId && agents().length === 2, 'history opens in a separate tab')
+  assert.equal(first.overlay, null)
+  assert.equal(app.tabTitle(), secondTitle)
+  assert.equal(app.sessionTabs.length, 2)
+  input.send('\x17')
+  await until(() => agents().length === 1 && app === first, 'close active tab')
+  input.send('/new\r')
+  await until(() => app.titleScreen && app.sessionTabs.length === 2, '/new opens a welcome tab')
+  input.send('/resume ' + secondId + '\r')
+  await until(() => app.sessionId === secondId, 'resume in the welcome tab')
+  assert.equal(app.sessionTabs.length, 2)
+  click(app.hitRegions.find(hit => hit.kind === 'session-tab' && hit.index === 0))
+  assert.equal(app, first)
+  input.send('/rewind last conversation\r')
+  await until(() => agents().length === 3 && app.sessionTabs.length === 3 && app !== first, 'rewind in a new tab')
+  assert.notEqual(app.sessionId, first.sessionId)
+  const child = agents().find(agent => agent.session.id === app.sessionId)
+  assert.equal(child.session.header.parentSession, first.sessionId)
+  assert.equal(child.session.header.isSeeded, true)
+  assert.equal(child.inbox.nextTurn.length, 0)
+  assert(!app.blocks.some(block => block.text === 'alpha input'))
+  input.send('\x1b[1;5C')
+  assert.equal(app, first)
+  assert(first.blocks.some(block => block.text === 'alpha input'))
+  report.push('ok   independent concurrent streams, drafts, cancellation, tab close and history resume')
+  report.push('ok   conversation rewind preserves the parent tab')
+  if (v4) {
+    input.send('/fork\r')
+    await until(() => agents().length === 4 && app !== first && app.blocks.some(block => block.text === 'alpha input'), 'fork keeps final prompt')
+    const forkId = app.sessionId
+    assert(app.blocks.some(block => block.text === 'alpha stream'))
+    input.send('\x17')
+    await until(() => agents().length === 3, 'release the fork')
+    input.send('/sessions\r')
+    await until(() => app.settingsItems.some(row => row.sessionId === forkId), 'find fork for deletion')
+    app.setSettingsSelection(app.settingsItems.findIndex(row => row.sessionId === forkId))
+    const store = ctx.get('sessionPersistence')
+    const lock = await store.reserveDeletion(forkId)
+    try {
+      input.send('\x04\x04')
+      await until(() => lastFrame.includes('delete session'), 'store refuses deletion of a locked session')
+      assert(await store.stat(forkId))
+    } finally { await lock.release() }
+    input.send('\x04\x04')
+    await until(() => !app.settingsItems.some(row => row.sessionId === forkId), 'delete fork through backend')
+    assert.equal(await store.stat(forkId), undefined)
+    assert(await store.stat(first.sessionId))
+    report.push('ok   team inheritance, completed turn fork and lock-aware deletion')
+  }
+}
+
 const fibers = []
 async function mount(name, config = {}) {
   const module = await host.load(name)
@@ -145,6 +258,7 @@ try {
   if (modern) {
     await mount('dsh-session-title', { fallbackMaxWords: 5, fallbackMaxBytes: 40, maxTitleBytes: 80 })
     await mount('dsh-session-query-sqlite', { path: ':memory:', openAt: 'never' })
+    if (v4) await mount('dsh-session-search-sqlite', { indexPath: ':memory:' })
   }
   await mount('dsh-agent-loop')
   await mount('dsh-fs-local')
@@ -165,6 +279,12 @@ try {
       providers: { custom: { api: 'google-generative-ai', baseURL: 'http://127.0.0.1:1', models: [{ id: 'gemini-fixture' }, { id: longModel }] } },
     } },
   ]
+  if (v4) {
+    rows.push({ id: 'auxiliary-model', name: '@deepseek-ai/dsh-auxiliary-model' })
+    for (const task of ['session-title', 'translation', 'timeline-report', 'auto-review']) {
+      rows.push({ id: 'auxiliary-model-' + task, name: '@deepseek-ai/dsh-auxiliary-model/slot' })
+    }
+  }
   const patches = [{ insert: rows }]
   writeFileSync(patchPath, JSON.stringify(patches))
   const configPath = join(profile, 'cordis.yml')
@@ -205,7 +325,19 @@ try {
   await until(() => requests.length === 2 && lastFrame?.includes('rc5 answer 2'), 'second response')
   assert.deepEqual(requests[1], { provider: 'fixture', model: 'second', effort: 'high' })
   report.push('ok   model and reasoning switches reach the actual model request')
-  const { loadWebSettings, loadModelSettings, loadMcpSettings, saveWebSetting } = await import(root + 'lib/web-settings.js')
+  const { loadWebSettings, loadModelSettings, loadModelOverview, loadMcpSettings, saveWebSetting } = await import(root + 'lib/web-settings.js')
+  const auxRows = async () => (await loadModelOverview(ctx)).items.filter(item => item.ns?.startsWith('auxiliary-model'))
+  assert.equal((await auxRows()).length, v4 ? 10 : 0)
+  if (v4) {
+    const row = async () => (await auxRows()).find(item => item.ns === 'auxiliary-model-session-title' && item.path[0] === 'model')
+    const option = (await row()).options.find(item => item.route?.model === 'gemini-fixture')
+    assert(option)
+    for (const value of [option.value, 'primary', 'auxiliary', 'default']) {
+      await saveWebSetting(ctx, ctx.get('settings'), await row(), value)
+      assert.equal((await row()).value, value)
+    }
+    report.push('ok   per-task auxiliary model stores an exact route, primary, auxiliary and reset')
+  }
   const webPage = await loadWebSettings(ctx)
   const search = webPage.items.find((item) => item.path?.[0] === 'searchProvider')
   assert(search)
@@ -321,6 +453,14 @@ try {
     await until(() => app.settingsItems.some(item => item.sessionId === id), 'active session in history')
     const title = app.blocks.find(block => block.kind === 'user').text
     await until(() => app.settingsItems.find(item => item.sessionId === id)?.label.includes(title), 'live title in history')
+    if (v4) {
+      input.send('/answer 2')
+      await until(() => app.settingsItems.some(item => item.sessionId === id && item.excerpt?.includes('answer 2')), 'full-text search for assistant reply')
+      assert(lastFrame.includes('answer 2'))
+      input.send('\x1b')
+      await until(() => app.settingsItems.some(item => item.sessionId === id && !item.excerpt), 'Esc restores history')
+      report.push('ok   SQLite search finds an answer in the restored session')
+    }
     input.send('\x1b')
     await until(() => app.settingsMenu.length > 0, 'back from history')
     input.send('\x1b')
@@ -339,8 +479,29 @@ try {
     await until(() => lastFrame?.includes('queued response') && app.status === 'running', 'queued turn is cancellable')
     assert.equal(app.blocks.filter(b => b.text === 'in flight').length, 1)
     assert.equal(app.blocks.filter(b => b.text === 'next queued turn').length, 1)
+    if (v4) {
+      scenarios.push({ text: 'queue recovered' })
+      input.send('keep me pending\r')
+      await until(() => resumed.inbox.nextTurn.length === 1, 'pending turn before stop')
+    }
     input.send('\x1b')
     await until(() => resumed.status === 'idle' && app.status === 'idle' && !app.hasAnimation(), 'cancel stalled request')
+    if (v4) {
+      assert.equal(resumed.inbox.nextTurn.length, 1)
+      assert(lastFrame.includes('Enter resume queue'))
+      input.send('/fork\r')
+      await until(() => app.sessionId && app.sessionId !== id && app.blocks.some(b => b.text === 'next queued turn'), 'fork a manually stopped turn')
+      assert.equal(app.inbox.nextTurn.length, 0)
+      assert(!app.blocks.some(b => b.text === 'keep me pending'))
+      input.send('\x17')
+      await until(() => app.sessionId === id && ctx.get('agents').list().length === 1, 'return to stopped parent')
+      assert.equal(resumed.inbox.nextTurn.length, 1)
+      input.send('\r')
+      await until(() => lastFrame.includes('queue recovered') && app.status === 'idle', 'empty Enter wakes pending input')
+      assert.equal(resumed.inbox.nextTurn.length, 0)
+      assert.equal(app.blocks.filter(block => block.text === 'keep me pending').length, 1)
+      report.push('ok   Esc retains pending input and empty Enter resumes it exactly once')
+    }
     report.push('ok   live chunks render before completion, queued turn stays running and Esc stops the stream')
 
     scenarios.push({ text: 'discarded partial', fail: true })
@@ -402,6 +563,7 @@ try {
     assert.deepEqual(replayedTools.map(b => [b.callId, b.status]), [['first_call', 'ok'], ['second_call', 'error']])
     assert.equal(replayedTools[0].result, 'first_call result')
     report.push('ok   --resume restores the successful retry and interrupted tool without transient state')
+    if (!stressStream && !benchHistory) await testSessionTabs()
     if (stressStream) {
       const agent = ctx.get('agents').list()[0]
       agent.model.select({ provider: 'fixture', model: 'first' })
@@ -424,7 +586,7 @@ try {
   server.closeAllConnections()
   try { await tuiFiber?.dispose() } catch {}
   for (const [, fiber] of fibers.reverse()) { try { await fiber.dispose() } catch {} }
-  App.prototype.setSession = setSession
+  App.prototype.render = render
   Terminal.prototype.paint = paint
   Object.defineProperty(process, 'stdin', realIn)
   Object.defineProperty(process, 'stdout', realOut)

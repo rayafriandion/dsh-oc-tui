@@ -382,3 +382,46 @@ await nextFrame()
 assert.equal(queryReads, 1)
 assert.equal(stored.byId.get('s11').label, 'title s11')
 console.log('ok   bounded title reads close on success, error and abort, respect live changes and guard reused ids')
+
+const searchServices = { sessionQuery: { listSessions: async () => records } }
+const searchable = new SessionHistory({ get: key => searchServices[key] }, () => new Set(['s4']))
+assert.equal(searchable.searchable, false)
+const searching = Promise.withResolvers()
+const releaseSearch = Promise.withResolvers()
+const queries = []
+searchServices.sessionSearch = {
+  async search({ query }, options) {
+    queries.push([query, options.continuation])
+    if (query === 'old') {
+      searching.resolve(options.signal)
+      await releaseSearch.promise
+    }
+    return {
+      complete: options.continuation, items: [
+        { sessionId: 'child', title: 'hidden' },
+        { sessionId: 's4', title: 'A\nB', match: { snippet: '测试\r\n\x1b\t正文' } },
+      ],
+    }
+  },
+}
+assert(searchable.searchable)
+const never = () => assert.fail('stale result was rendered')
+const debounce = searchable.search('skip', never)
+const prior = searchable.search('old', never)
+const signal = await searching.promise
+const results = []
+const current = searchable.search('测试', (rows, result) => results.push([rows, result.complete]))
+assert(signal.aborted)
+releaseSearch.resolve()
+await Promise.all([debounce, prior, current])
+assert.deepEqual(queries, [['old', false], ['测试', false], ['测试', true]])
+assert.deepEqual(results.map(([, complete]) => complete), [false, true])
+const hits = results[1][0]
+assert.equal(hits.length, 1)
+assert.deepEqual([hits[0].archived, hits[0].label, hits[0].excerpt], [true, 'A B', '测试 正文'])
+assert.equal(searchable.byId.get('s4').label, 's4')
+const abandoned = searchable.search('closed', never)
+searchable.close()
+await abandoned
+assert.equal(queries.length, 3)
+console.log('ok   session search coalesces edits, cancels stale work and keeps archived, single-line excerpts separate')

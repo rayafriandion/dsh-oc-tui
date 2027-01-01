@@ -287,6 +287,25 @@ ok("answering: the chosen option was carried through",
   "answers = " + JSON.stringify(outcomeC?.resolved?.answers))
 ok("answering: the modal closed", !lastFrame().includes("Esc defer"))
 
+stdin.send("\x0e")
+stdin.send("second\r")
+await settle()
+let background
+void ask("background").then(value => { background = value }, error => { background = error })
+await settle(20)
+ok("a background question marks its tab without taking input",
+  lastFrame().split("\n")[0].includes("!") && !lastFrame().includes(question.question))
+stdin.send("draft")
+stdin.send("\x1b[1;5D")
+await settle(20)
+ok("switching to the waiting tab reveals its question", lastFrame().includes(question.question))
+stdin.send("\r")
+await settle()
+ok("only the requesting agent gets the answer", background?.answers?.[0]?.id === "background")
+stdin.send("\x1b[1;5C")
+await settle(20)
+ok("the other tab keeps its draft", lastFrame().includes("draft") && !lastFrame().includes(question.question))
+
 // ---- teardown -----------------------------------------------------------
 // Restore the real streams before reporting: every check above was buffered
 // because stdout was the fake TTY.
